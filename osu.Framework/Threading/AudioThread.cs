@@ -13,6 +13,7 @@ using osu.Framework.Audio;
 using osu.Framework.Bindables;
 using osu.Framework.Development;
 using osu.Framework.Logging;
+using osu.Framework.Platform;
 using osu.Framework.Platform.Linux.Native;
 
 namespace osu.Framework.Threading
@@ -24,7 +25,21 @@ namespace osu.Framework.Threading
         {
             OnNewFrame += onNewFrame;
             PreloadBass();
+
+            if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep sleep)
+                Clock.CustomSleep = wakeableSleep = sleep;
         }
+
+        private static volatile IWakeableSleep? wakeableSleep;
+
+        /// <summary>
+        /// Starts the next frame of the audio thread at once, instead of at the next frame of its limiter.
+        /// </summary>
+        /// <remarks>
+        /// For actions which the user hears, such as starting a sample.
+        /// This only has an effect on platforms with a wakeable sleep, and on the latest audio thread.
+        /// </remarks>
+        internal static void RequestFrame() => wakeableSleep?.Wake();
 
         public override bool IsCurrent => ThreadSafety.IsAudioThread;
 

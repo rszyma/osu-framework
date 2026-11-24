@@ -6,6 +6,7 @@ using ManagedBass;
 using osu.Framework.Audio.Mixing.Bass;
 using osu.Framework.Audio.Track;
 using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Threading;
 
 namespace osu.Framework.Audio.Sample
 {
@@ -158,6 +159,9 @@ namespace osu.Framework.Audio.Sample
             base.Play();
 
             EnqueueAction(playAction);
+
+            // Start the playback in the next frame of the audio thread at once, rather than up to a frame later.
+            AudioThread.RequestFrame();
         }
 
         public override void Stop()
