@@ -39,6 +39,7 @@ using osu.Framework.IO.Serialization;
 using osu.Framework.IO.Stores;
 using osu.Framework.Localisation;
 using osu.Framework.Logging;
+using osu.Framework.Platform.Linux.Native;
 using osu.Framework.Platform.SDL3;
 using osu.Framework.Statistics;
 using osu.Framework.Threading;
@@ -757,6 +758,16 @@ namespace osu.Framework.Platform
 
                 if (Window is SDL3Window sdlWindow)
                     InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
+
+                // Start an update frame as soon as a button input arrives, instead of at the next frame of the limiter.
+                // Hits are judged at the time of the frame which handles them, so this also makes their timing more accurate.
+                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep updateSleep)
+                {
+                    UpdateThread.Clock.CustomSleep = updateSleep;
+
+                    foreach (var handler in AvailableInputHandlers)
+                        handler.ButtonInputReceived = updateSleep.Wake;
+                }
 
                 initialiseInputHandlers();
 
