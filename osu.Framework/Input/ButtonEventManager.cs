@@ -194,6 +194,10 @@ namespace osu.Framework.Input
 
         private void logHandled(Drawable handledBy, UIEvent e)
         {
+            // Avoid building the message for each button event when it would be dropped.
+            if (Logger.Level > LogLevel.Debug)
+                return;
+
             Logger.Log(SuppressLoggingEventInformation(handledBy)
                 ? $"{e.GetType().Name} handled by {handledBy}."
                 : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);

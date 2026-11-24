@@ -341,7 +341,7 @@ namespace osu.Framework.Input.Bindings
                 }
             }
 
-            if (handled != null)
+            if (handled != null && Logger.Level <= LogLevel.Debug)
                 Logger.Log($"Pressed ({pressed}) handled by {handled}.", LoggingTarget.Runtime, LogLevel.Debug);
 
             return handled;
