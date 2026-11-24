@@ -22,10 +22,10 @@ namespace osu.Framework.Audio.Mixing
         internal AudioMixer? Mixer { get; set; }
 
         /// <summary>
-        /// Enqueues an action to be performed on the audio thread as part of this channel.
+        /// Enqueues an action with a state object to be performed on the audio thread as part of this channel.
         /// </summary>
         /// <param name="action">The action to perform.</param>
-        /// <returns>A task which can be used for continuation logic. May return a <see cref="Task.CompletedTask"/> if called while already on the audio thread.</returns>
-        internal Task EnqueueAction(Action action);
+        /// <param name="state">The object to pass to <paramref name="action"/>.</param>
+        internal void EnqueueAction(Action<object> action, object state);
     }
 }

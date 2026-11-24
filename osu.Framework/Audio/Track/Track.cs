@@ -48,7 +48,7 @@ namespace osu.Framework.Audio.Track
         /// </summary>
         public void Restart() => RestartAsync().WaitSafely();
 
-        public Task RestartAsync() => EnqueueAction(() =>
+        public Task RestartAsync() => EnqueueActionAsync(() =>
         {
             Stop();
             Seek(RestartPoint);
@@ -139,7 +139,7 @@ namespace osu.Framework.Audio.Track
             set => Mixer = value;
         }
 
-        Task IAudioChannel.EnqueueAction(Action action) => EnqueueAction(action);
+        void IAudioChannel.EnqueueAction(Action<object> action, object state) => EnqueueAction(action, state);
 
         #endregion
     }
