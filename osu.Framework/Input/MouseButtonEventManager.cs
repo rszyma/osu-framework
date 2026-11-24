@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
 using osu.Framework.Extensions.EnumExtensions;
 using osu.Framework.Extensions.ObjectExtensions;
 using osu.Framework.Graphics;
@@ -45,6 +44,7 @@ namespace osu.Framework.Input
         protected MouseButtonEventManager(MouseButton button)
             : base(button)
         {
+            canClick = canClickDrawable;
         }
 
         /// <summary>
@@ -151,13 +151,17 @@ namespace osu.Framework.Input
         {
             if (targets == null) return;
 
-            // due to the laziness of IEnumerable, .Where check should be done right before it is triggered for the event.
-            var drawables = targets.Intersect(InputQueue)
-                                   .Where(t => t.IsAlive && t.IsPresent && t.ReceivePositionalInputAt(state.Mouse.Position));
-
             InputManager.FocusedDrawableThisClick = null;
 
-            Drawable? clicked = PropagateButtonEvent(drawables, new ClickEvent(state, Button, MouseDownPosition));
+            inputQueueSet.Clear();
+            inputQueueSet.UnionWith(InputQueue);
+            clickPosition = state.Mouse.Position;
+
+            // The check is done right before the event is triggered on each drawable.
+            Drawable? clicked = PropagateButtonEvent(targets, canClick, new ClickEvent(state, Button, MouseDownPosition));
+
+            inputQueueSet.Clear();
+
             ClickedDrawable.SetTarget(clicked!);
 
             // Focus shall only change if it wasn't explicitly changed during the click (for example, using a button to open a menu).
@@ -172,6 +176,13 @@ namespace osu.Framework.Input
             if (clicked != null)
                 Logger.Log($"MouseClick handled by {clicked}.", LoggingTarget.Runtime, LogLevel.Debug);
         }
+
+        // Reused for each click.
+        private readonly HashSet<Drawable> inputQueueSet = new HashSet<Drawable>();
+        private Vector2 clickPosition;
+        private readonly Func<Drawable, bool> canClick;
+
+        private bool canClickDrawable(Drawable d) => inputQueueSet.Contains(d) && d.IsAlive && d.IsPresent && d.ReceivePositionalInputAt(clickPosition);
 
         private bool handleDoubleClick(InputState state, List<Drawable> targets)
         {
@@ -201,10 +212,7 @@ namespace osu.Framework.Input
 
             DragStarted = true;
 
-            // also the laziness of IEnumerable here
-            var drawables = ButtonDownInputQueue.AsNonNull().Where(d => d.IsRootedAt(InputManager));
-
-            var draggable = PropagateButtonEvent(drawables, new DragStartEvent(state, Button, MouseDownPosition));
+            var draggable = PropagateButtonEventToRooted(ButtonDownInputQueue.AsNonNull(), new DragStartEvent(state, Button, MouseDownPosition));
             if (draggable != null)
                 handleDragDrawableBegin(draggable);
         }

@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using osu.Framework.Graphics;
 using osu.Framework.Input.Events;
 using osu.Framework.Input.StateChanges;
@@ -40,9 +39,16 @@ namespace osu.Framework.Input
         /// </summary>
         internal Func<IEnumerable<Drawable>> GetInputQueue = null!;
 
+        // Reused for each press and release, so that they do not copy the input queue into new lists.
+        private readonly List<Drawable> buttonDownQueue = new List<Drawable>();
+        private readonly List<Drawable> buttonUpTargets = new List<Drawable>();
+
+        private readonly Func<Drawable, bool> isRootedAtInputManager;
+
         protected ButtonEventManager(TButton button)
         {
             Button = button;
+            isRootedAtInputManager = d => d.IsRootedAt(InputManager);
         }
 
         /// <summary>
@@ -65,17 +71,19 @@ namespace osu.Framework.Input
         /// <returns>Whether the event was handled.</returns>
         private bool handleButtonDown(InputState state)
         {
-            List<Drawable> inputQueue = InputQueue.ToList();
-            Drawable? handledBy = HandleButtonDown(state, inputQueue);
+            buttonDownQueue.Clear();
+            buttonDownQueue.AddRange(InputQueue);
+
+            Drawable? handledBy = HandleButtonDown(state, buttonDownQueue);
 
             if (handledBy != null)
             {
                 // only drawables up to the one that handled mouse down should handle mouse up, so remove all subsequent drawables from the queue (for future use).
-                int count = inputQueue.IndexOf(handledBy) + 1;
-                inputQueue.RemoveRange(count, inputQueue.Count - count);
+                int count = buttonDownQueue.IndexOf(handledBy) + 1;
+                buttonDownQueue.RemoveRange(count, buttonDownQueue.Count - count);
             }
 
-            ButtonDownInputQueue = inputQueue;
+            ButtonDownInputQueue = buttonDownQueue;
 
             return handledBy != null;
         }
@@ -102,8 +110,20 @@ namespace osu.Framework.Input
             if (ButtonDownInputQueue == null)
                 return;
 
-            HandleButtonUp(state, ButtonDownInputQueue.Where(d => d.IsRootedAt(InputManager)).ToList());
+            buttonUpTargets.Clear();
+
+            foreach (var d in ButtonDownInputQueue)
+            {
+                if (d.IsRootedAt(InputManager))
+                    buttonUpTargets.Add(d);
+            }
+
+            HandleButtonUp(state, buttonUpTargets);
             ButtonDownInputQueue = null;
+
+            // Do not keep the drawables alive until the next press.
+            buttonDownQueue.Clear();
+            buttonUpTargets.Clear();
         }
 
         /// <summary>
@@ -133,13 +153,50 @@ namespace osu.Framework.Input
             }
 
             if (handledBy != null)
-            {
-                Logger.Log(SuppressLoggingEventInformation(handledBy)
-                    ? $"{e.GetType().Name} handled by {handledBy}."
-                    : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
-            }
+                logHandled(handledBy, e);
 
             return handledBy;
+        }
+
+        /// <summary>
+        /// Triggers events on drawables in <paramref name="drawables"/> which are still rooted at the <see cref="InputManager"/>, until it is handled.
+        /// </summary>
+        /// <param name="drawables">The drawables in the queue.</param>
+        /// <param name="e">The event.</param>
+        /// <returns>The drawable which handled the event or null if none.</returns>
+        protected Drawable? PropagateButtonEventToRooted(List<Drawable> drawables, UIEvent e) => PropagateButtonEvent(drawables, isRootedAtInputManager, e);
+
+        /// <summary>
+        /// Triggers events on drawables in <paramref name="drawables"/> which pass <paramref name="filter"/>, until it is handled.
+        /// </summary>
+        /// <param name="drawables">The drawables in the queue.</param>
+        /// <param name="filter">Checked for each drawable right before the event is triggered on it.</param>
+        /// <param name="e">The event.</param>
+        /// <returns>The drawable which handled the event or null if none.</returns>
+        protected Drawable? PropagateButtonEvent(List<Drawable> drawables, Func<Drawable, bool> filter, UIEvent e)
+        {
+            Drawable? handledBy = null;
+
+            foreach (Drawable target in drawables)
+            {
+                if (filter(target) && target.TriggerEvent(e))
+                {
+                    handledBy = target;
+                    break;
+                }
+            }
+
+            if (handledBy != null)
+                logHandled(handledBy, e);
+
+            return handledBy;
+        }
+
+        private void logHandled(Drawable handledBy, UIEvent e)
+        {
+            Logger.Log(SuppressLoggingEventInformation(handledBy)
+                ? $"{e.GetType().Name} handled by {handledBy}."
+                : $"{e} handled by {handledBy}.", LoggingTarget.Runtime, LogLevel.Debug);
         }
 
         /// <summary>
