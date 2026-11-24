@@ -1,6 +1,7 @@
 ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using osu.Framework.Localisation;
 
 namespace osu.Framework.Graphics.Sprites
@@ -11,5 +12,11 @@ namespace osu.Framework.Graphics.Sprites
     public interface IHasText : IDrawable
     {
         LocalisableString Text { get; set; }
+
+        /// <summary>
+        /// Sets <see cref="Text"/> from characters.
+        /// Implementations may do this without allocating a string for each change, see <see cref="SpriteText.SetText"/>.
+        /// </summary>
+        void SetText(ReadOnlySpan<char> text) => Text = new string(text);
     }
 }
