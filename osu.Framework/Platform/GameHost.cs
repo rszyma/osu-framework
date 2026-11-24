@@ -279,7 +279,11 @@ namespace osu.Framework.Platform
         public double MaximumUpdateHz
         {
             get => maximumUpdateHz;
-            set => threadRunner.MaximumUpdateHz = UpdateThread.ActiveHz = maximumUpdateHz = value;
+            set
+            {
+                threadRunner.MaximumUpdateHz = UpdateThread.ActiveHz = maximumUpdateHz = value;
+                updateDrawThreadPacing();
+            }
         }
 
         private double maximumDrawHz = GameThread.DEFAULT_ACTIVE_HZ;
@@ -297,6 +301,7 @@ namespace osu.Framework.Platform
             {
                 maximumDrawHz = value;
                 DrawThread?.ActiveHz = maximumDrawHz;
+                updateDrawThreadPacing();
             }
         }
 
@@ -487,6 +492,9 @@ namespace osu.Framework.Platform
 
             using (var buffer = drawRoots.GetForWrite())
                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
+
+            if (wakeDrawThreadForUpdateFrames)
+                DrawThread?.Clock.Wake();
         }
 
         private bool didRenderFrame;
@@ -781,6 +789,11 @@ namespace osu.Framework.Platform
                     ActiveHz = MaximumDrawHz,
                     InactiveHz = MaximumInactiveHz,
                 });
+
+                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux)
+                    DrawThread.Clock.CustomSleep = WakeableNativeSleep.Create();
+
+                updateDrawThreadPacing();
 
                 Dependencies.CacheAs(readableKeyCombinationProvider = CreateReadableKeyCombinationProvider());
                 Dependencies.CacheAs(CreateTextInput());
@@ -1267,6 +1280,7 @@ namespace osu.Framework.Platform
             {
                 threadRunner.ExecutionMode = e.NewValue;
                 updateFrameSyncMode();
+                updateDrawThreadPacing();
             }, true);
 
             frameSyncMode = Config.GetBindable<FrameSync>(FrameworkSetting.FrameSync);
@@ -1408,6 +1422,29 @@ namespace osu.Framework.Platform
 
             MaximumDrawHz = drawLimiter;
             MaximumUpdateHz = executionMode.Value == ExecutionMode.SingleThread ? drawLimiter : updateLimiter;
+        }
+
+        /// <summary>
+        /// Whether each new update frame ends the sleep of the draw thread's frame limiter.
+        /// </summary>
+        private volatile bool wakeDrawThreadForUpdateFrames;
+
+        /// <summary>
+        /// Lets the update thread pace the draw thread when the draw limit is at least the update limit.
+        /// </summary>
+        /// <remarks>
+        /// In multi-threaded execution, the draw thread draws the newest update frame after the sleep of its own limiter.
+        /// A frame which the update thread finishes during that sleep waited for the next slot of the limiter, up to one draw frame.
+        /// When the draw limit is at least the update limit, drawing each update frame at once stays within the draw limit,
+        /// so each finished update frame ends the sleep. Lower draw limits (such as for VRR) keep their pacing.
+        /// </remarks>
+        private void updateDrawThreadPacing()
+        {
+            bool drawUnlimited = maximumDrawHz == 0 || maximumDrawHz >= double.MaxValue;
+            bool updateUnlimited = maximumUpdateHz == 0 || maximumUpdateHz >= double.MaxValue;
+
+            wakeDrawThreadForUpdateFrames = executionMode?.Value == ExecutionMode.MultiThreaded
+                                            && (drawUnlimited || (!updateUnlimited && maximumDrawHz >= maximumUpdateHz));
         }
 
         private void setVSyncMode()
