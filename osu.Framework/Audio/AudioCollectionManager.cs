@@ -1,6 +1,7 @@
 ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -14,32 +15,40 @@ namespace osu.Framework.Audio
     {
         internal List<T> Items = new List<T>();
 
-        public void AddItem(T item)
+        // Cached, so that adding and removing items does not allocate.
+        private readonly Action<object> addItemAction;
+        private readonly Action<object> removeItemAction;
+
+        public AudioCollectionManager()
         {
-            EnqueueAction(delegate
-            {
-                if (Items.Contains(item)) return;
-
-                if (item is IAdjustableAudioComponent adjustable)
-                    adjustable.BindAdjustments(this);
-
-                Items.Add(item);
-                ItemAdded(item);
-            });
+            addItemAction = i => addItem((T)i);
+            removeItemAction = i => removeItem((T)i);
         }
 
-        public void RemoveItem(T item)
+        public void AddItem(T item) => EnqueueAction(addItemAction, item);
+
+        public void RemoveItem(T item) => EnqueueAction(removeItemAction, item);
+
+        private void addItem(T item)
         {
-            EnqueueAction(() =>
-            {
-                if (!Items.Contains(item)) return;
+            if (Items.Contains(item)) return;
 
-                if (item is IAdjustableAudioComponent adjustable)
-                    adjustable.UnbindAdjustments(this);
+            if (item is IAdjustableAudioComponent adjustable)
+                adjustable.BindAdjustments(this);
 
-                Items.Remove(item);
-                ItemRemoved(item);
-            });
+            Items.Add(item);
+            ItemAdded(item);
+        }
+
+        private void removeItem(T item)
+        {
+            if (!Items.Contains(item)) return;
+
+            if (item is IAdjustableAudioComponent adjustable)
+                adjustable.UnbindAdjustments(this);
+
+            Items.Remove(item);
+            ItemRemoved(item);
         }
 
         void IBassAudio.UpdateDevice(int deviceIndex) => UpdateDevice(deviceIndex);

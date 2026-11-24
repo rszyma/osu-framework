@@ -2,7 +2,6 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
-using System.Threading.Tasks;
 using osu.Framework.Audio.Mixing;
 using osu.Framework.Statistics;
 using osu.Framework.Audio.Track;
@@ -58,7 +57,7 @@ namespace osu.Framework.Audio.Sample
             set => Mixer = value;
         }
 
-        Task IAudioChannel.EnqueueAction(Action action) => EnqueueAction(action);
+        void IAudioChannel.EnqueueAction(Action<object> action, object state) => EnqueueAction(action, state);
 
         #endregion
 
