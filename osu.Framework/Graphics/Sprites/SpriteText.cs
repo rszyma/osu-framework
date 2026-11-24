@@ -5,6 +5,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using osu.Framework.Allocation;
 using osu.Framework.Bindables;
 using osu.Framework.Development;
@@ -116,6 +118,42 @@ namespace osu.Framework.Graphics.Sprites
 
                 localisedText?.Text = value;
             }
+        }
+
+        /// <summary>
+        /// The string which <see cref="SetText"/> changes in place.
+        /// </summary>
+        private string reusedText;
+
+        /// <summary>
+        /// Sets <see cref="Text"/> from characters, without allocating a string for each change.
+        /// Use this for text which changes in many frames, such as a counter.
+        /// </summary>
+        /// <remarks>
+        /// This reuses one string while the length of the text stays the same, and changes its characters in place.
+        /// <see cref="Text"/> and <see cref="Current"/> then hold that string, and <see cref="Current"/> does not raise
+        /// <see cref="IBindable{T}.ValueChanged"/> for a change in place.
+        /// Do not keep the string past the next call to this method.
+        /// </remarks>
+        public void SetText(ReadOnlySpan<char> value)
+        {
+            if (reusedText == null || reusedText.Length != value.Length)
+            {
+                Text = reusedText = new string(value);
+                return;
+            }
+
+            bool isDisplayed = ReferenceEquals(text.Data, reusedText);
+
+            if (isDisplayed && value.SequenceEqual(reusedText))
+                return;
+
+            value.CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.AsRef(in reusedText.GetPinnableReference()), reusedText.Length));
+
+            if (isDisplayed)
+                invalidate(true);
+            else
+                Text = reusedText;
         }
 
         private readonly BindableWithCurrent<string> current = new BindableWithCurrent<string>();
