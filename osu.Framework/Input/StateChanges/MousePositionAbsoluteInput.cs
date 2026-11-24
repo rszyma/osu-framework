@@ -14,8 +14,27 @@ namespace osu.Framework.Input.StateChanges
     /// <remarks>
     /// This is the first input received from any pointing device.
     /// </remarks>
-    public class MousePositionAbsoluteInput : IInput
+    public class MousePositionAbsoluteInput : IInput, IPooledInput
     {
+        private bool pooled;
+
+        /// <summary>
+        /// Rents an input from a pool. The <see cref="InputManager"/> which applies it returns it to the pool.
+        /// </summary>
+        internal static MousePositionAbsoluteInput Rent(Vector2 position)
+        {
+            var input = InputPool<MousePositionAbsoluteInput>.Get();
+            input.pooled = true;
+            input.Position = position;
+            return input;
+        }
+
+        void IPooledInput.Release()
+        {
+            if (pooled)
+                InputPool<MousePositionAbsoluteInput>.Return(this);
+        }
+
         /// <summary>
         /// The position which will be assigned to the current position.
         /// </summary>
@@ -31,8 +50,21 @@ namespace osu.Framework.Input.StateChanges
                 mouse.IsPositionValid = true;
                 mouse.LastSource = this;
                 mouse.Position = Position;
-                handler.HandleInputStateChange(new MousePositionChangeEvent(state, this, lastPosition));
+                handler.HandleInputStateChange(getChangeEvent(state, lastPosition));
             }
+        }
+
+        private MousePositionChangeEvent? changeEvent;
+
+        /// <summary>
+        /// Reuses one event per input instance, so applying the input does not allocate.
+        /// </summary>
+        private MousePositionChangeEvent getChangeEvent(InputState state, Vector2 lastPosition)
+        {
+            if (changeEvent == null || changeEvent.State != state)
+                return changeEvent = new MousePositionChangeEvent(state, this, lastPosition);
+
+            return changeEvent.Reset(lastPosition);
         }
     }
 }

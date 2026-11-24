@@ -14,7 +14,7 @@ namespace osu.Framework.Input.Events
         /// <summary>
         /// The last mouse position before this mouse move in the screen space.
         /// </summary>
-        public readonly Vector2 ScreenSpaceLastMousePosition;
+        public Vector2 ScreenSpaceLastMousePosition { get; private set; }
 
         /// <summary>
         /// The last mouse position before this mouse move in local space.
@@ -30,6 +30,16 @@ namespace osu.Framework.Input.Events
             : base(state)
         {
             ScreenSpaceLastMousePosition = screenSpaceLastMousePosition ?? ScreenSpaceMousePosition;
+        }
+
+        /// <summary>
+        /// Prepares this event to be raised again for the same state.
+        /// </summary>
+        internal MouseMoveEvent Reset(Vector2? screenSpaceLastMousePosition = null)
+        {
+            Target = null;
+            ScreenSpaceLastMousePosition = screenSpaceLastMousePosition ?? ScreenSpaceMousePosition;
+            return this;
         }
     }
 }

@@ -89,6 +89,11 @@ namespace osu.Framework.Input
             return pendingInputs;
         }
 
+        /// <summary>
+        /// Reused to apply the mouse position of the parent, so that each mouse move does not allocate.
+        /// </summary>
+        private readonly MousePositionAbsoluteInput parentMousePositionInput = new MousePositionAbsoluteInput();
+
         protected override bool Handle(UIEvent e)
         {
             if (!UseParentInput) return false;
@@ -139,7 +144,11 @@ namespace osu.Framework.Input
 
                 case MouseMoveEvent mouseMove:
                     if (mouseMove.ScreenSpaceMousePosition != CurrentState.Mouse.Position)
-                        new MousePositionAbsoluteInput { Position = mouseMove.ScreenSpaceMousePosition }.Apply(CurrentState, this);
+                    {
+                        parentMousePositionInput.Position = mouseMove.ScreenSpaceMousePosition;
+                        parentMousePositionInput.Apply(CurrentState, this);
+                    }
+
                     break;
 
                 case ScrollEvent scroll:
