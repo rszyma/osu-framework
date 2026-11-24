@@ -6,6 +6,7 @@
 using osu.Framework.Utils;
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Reflection.Emit;
 using osu.Framework.Extensions.TypeExtensions;
 using System.Reflection;
@@ -26,7 +27,7 @@ namespace osu.Framework.Graphics.Transforms
     {
         public override string TargetGrouping => targetGrouping ?? TargetMember;
 
-        private readonly string targetGrouping;
+        private string targetGrouping;
 
         private delegate TValue ReadFunc(T transformable);
 
@@ -150,7 +151,7 @@ namespace osu.Framework.Graphics.Transforms
 
         private static Accessor getAccessor(string propertyOrFieldName) => accessors.GetOrAdd(propertyOrFieldName, key => findAccessor(typeof(T), key));
 
-        private readonly Accessor accessor;
+        private Accessor accessor;
 
         /// <summary>
         /// Creates a new instance operating on a property or field of <typeparamref name="T"/>. The property or field is
@@ -164,12 +165,62 @@ namespace osu.Framework.Graphics.Transforms
         /// <param name="grouping">An optional grouping, for a case where the target property can potentially conflict with others.</param>
         public TransformCustom(string propertyOrFieldName, string grouping = null)
         {
-            TargetMember = propertyOrFieldName;
+            initialise(propertyOrFieldName, grouping);
+        }
+
+        private void initialise(string propertyOrFieldName, string grouping)
+        {
+            targetMember = propertyOrFieldName;
             targetGrouping = grouping;
 
             accessor = getAccessor(propertyOrFieldName);
             Trace.Assert(accessor.Read != null && accessor.Write != null, $"Failed to populate {nameof(accessor)}.");
         }
+
+        #region Pooling
+
+        /// <summary>
+        /// The most transforms of this type which each thread keeps for reuse.
+        /// </summary>
+        private const int max_pooled = 256;
+
+        // Transforms are made on the update thread and on threads which load drawables, and recycled on the update thread.
+        [ThreadStatic]
+        private static Stack<TransformCustom<TValue, TEasing, T>> pool;
+
+        private bool isPooled;
+        private bool isInPool;
+
+        /// <summary>
+        /// Retrieves a transform from the pool of the current thread.
+        /// It goes back to the pool once its target removed it.
+        /// </summary>
+        internal static TransformCustom<TValue, TEasing, T> Rent(string propertyOrFieldName, string grouping = null)
+        {
+            if (pool == null || !pool.TryPop(out var transform))
+                return new TransformCustom<TValue, TEasing, T>(propertyOrFieldName, grouping) { isPooled = true };
+
+            transform.isInPool = false;
+            transform.initialise(propertyOrFieldName, grouping);
+            return transform;
+        }
+
+        internal override void Recycle()
+        {
+            if (!isPooled || isInPool)
+                return;
+
+            pool ??= new Stack<TransformCustom<TValue, TEasing, T>>();
+
+            if (pool.Count >= max_pooled)
+                return;
+
+            ResetState();
+            isInPool = true;
+            pool.Push(this);
+        }
+
+        #endregion
 
         private TValue valueAt(double time)
         {
@@ -179,7 +230,9 @@ namespace osu.Framework.Graphics.Transforms
             return Interpolation.ValueAt(time, StartValue, EndValue, StartTime, EndTime, Easing);
         }
 
-        public override string TargetMember { get; }
+        public override string TargetMember => targetMember;
+
+        private string targetMember;
 
         protected override void Apply(T d, double time) => accessor.Write(d, valueAt(time));
 

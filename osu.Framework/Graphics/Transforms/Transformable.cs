@@ -373,6 +373,7 @@ namespace osu.Framework.Graphics.Transforms
 
                 transform.Apply(transform.EndTime);
                 transform.TriggerComplete();
+                transform.Recycle();
 
                 return;
             }
