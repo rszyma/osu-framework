@@ -35,6 +35,11 @@ namespace osu.Framework.Timing
 
         private readonly INativeSleep? nativeSleep;
 
+        /// <summary>
+        /// Used instead of the native sleep when set, for example to handle window events during the wait.
+        /// </summary>
+        internal INativeSleep? CustomSleep { get; set; }
+
         internal ThrottledFrameClock()
         {
             if (RuntimeInfo.OS == RuntimeInfo.Platform.Windows)
@@ -82,7 +87,7 @@ namespace osu.Framework.Timing
 
             TimeSpan timeSpan = TimeSpan.FromMilliseconds(milliseconds);
 
-            if (nativeSleep?.Sleep(timeSpan) != true)
+            if (CustomSleep?.Sleep(timeSpan) != true && nativeSleep?.Sleep(timeSpan) != true)
                 Thread.Sleep(timeSpan);
 
             return (CurrentTime = SourceTime) - before;
@@ -91,6 +96,7 @@ namespace osu.Framework.Timing
         public void Dispose()
         {
             nativeSleep?.Dispose();
+            CustomSleep?.Dispose();
         }
     }
 }
