@@ -144,6 +144,8 @@ namespace osu.Framework.Graphics.Transforms
 
                             if (u.AbortTargetSequence != null)
                                 removalActions.Enqueue((u.AbortTargetSequence, s => s.TransformAborted()));
+
+                            removedTransforms.Add(u);
                         }
                         else
                             u.AppliedToEnd = true;
@@ -198,8 +200,14 @@ namespace osu.Framework.Graphics.Transforms
                             transforms.Add(t);
                             flushAppliedCache = true;
                         }
-                        else if (t.CompletionTargetSequence != null)
-                            removalActions.Enqueue((t.CompletionTargetSequence, s => s.TransformCompleted()));
+                        else
+                        {
+                            if (t.CompletionTargetSequence != null)
+                                removalActions.Enqueue((t.CompletionTargetSequence, s => s.TransformCompleted()));
+
+                            if (!tCanRewind)
+                                removedTransforms.Add(t);
+                        }
                     }
                 }
 
@@ -249,6 +257,8 @@ namespace osu.Framework.Graphics.Transforms
                     transforms.RemoveAt(i--);
                     if (t.AbortTargetSequence != null)
                         removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
+
+                    removedTransforms.Add(t);
                 }
             }
 
@@ -288,6 +298,8 @@ namespace osu.Framework.Graphics.Transforms
                         transforms.RemoveAt(i--);
                         if (t.AbortTargetSequence != null)
                             removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
+
+                        removedTransforms.Add(t);
                     }
                 }
             }
@@ -302,6 +314,8 @@ namespace osu.Framework.Graphics.Transforms
                         transforms.RemoveAt(i--);
                         if (t.AbortTargetSequence != null)
                             removalActions.Enqueue((t.AbortTargetSequence, s => s.TransformAborted()));
+
+                        removedTransforms.Add(t);
                     }
                 }
             }
@@ -318,20 +332,27 @@ namespace osu.Framework.Graphics.Transforms
         /// </param>
         public virtual void FinishTransforms(string targetMember = null)
         {
-            Func<Transform, bool> toFlushPredicate;
-            if (targetMember == null)
-                toFlushPredicate = t => !t.IsLooping;
-            else
-                toFlushPredicate = t => !t.IsLooping && t.TargetMember == targetMember;
-
             // Flush is undefined for endlessly looping transforms
-            var toFlush = transforms.Where(toFlushPredicate).ToArray();
+            int start = transformsToFlush.Count;
 
-            transforms.RemoveAll(t => toFlushPredicate(t));
+            for (int i = 0; i < transforms.Count; i++)
+            {
+                var t = transforms[i];
+
+                if (!t.IsLooping && (targetMember == null || t.TargetMember == targetMember))
+                {
+                    transformsToFlush.Add(t);
+                    transforms.RemoveAt(i--);
+                }
+            }
+
             resetLastAppliedCache();
 
-            foreach (Transform t in toFlush)
+            // Completion callbacks may finish transforms of this tracker again, which adds to the end of the list.
+            for (int i = start; i < transformsToFlush.Count; i++)
             {
+                var t = transformsToFlush[i];
+
                 if (!t.HasStartValue)
                 {
                     t.ReadIntoStartValue();
@@ -341,12 +362,30 @@ namespace osu.Framework.Graphics.Transforms
                 t.Apply(t.EndTime);
                 t.TriggerComplete();
             }
+
+            for (int i = start; i < transformsToFlush.Count; i++)
+                transformsToFlush[i].Recycle();
+
+            transformsToFlush.RemoveRange(start, transformsToFlush.Count - start);
         }
+
+        private readonly List<Transform> transformsToFlush = new List<Transform>();
+
+        /// <summary>
+        /// Transforms which were removed while updating, and go back to their pool once the removal actions ran.
+        /// </summary>
+        private readonly List<Transform> removedTransforms = new List<Transform>();
 
         private void invokePendingRemovalActions()
         {
             while (removalActions.TryDequeue(out var item))
                 item.action(item.sequence);
+
+            // Removal actions may remove more transforms, which adds to the end of the list.
+            for (int i = 0; i < removedTransforms.Count; i++)
+                removedTransforms[i].Recycle();
+
+            removedTransforms.Clear();
         }
 
         /// <summary>

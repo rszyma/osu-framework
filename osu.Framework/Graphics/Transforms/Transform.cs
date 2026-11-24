@@ -88,12 +88,53 @@ namespace osu.Framework.Graphics.Transforms
         internal void TriggerComplete() => CompletionTargetSequence?.TransformCompleted();
 
         internal void TriggerAbort() => AbortTargetSequence?.TransformAborted();
+
+        /// <summary>
+        /// Incremented each time this <see cref="Transform"/> goes back to its pool.
+        /// A <see cref="TransformSequence{T}"/> which saw an older value no longer owns this transform.
+        /// </summary>
+        internal int Generation;
+
+        /// <summary>
+        /// Returns this <see cref="Transform"/> to its pool, if it came from one.
+        /// Called once its target removed it and no longer uses it.
+        /// </summary>
+        internal virtual void Recycle()
+        {
+        }
+
+        /// <summary>
+        /// Resets the state of <see cref="Transform"/> for <see cref="Recycle"/>.
+        /// </summary>
+        protected virtual void ResetState()
+        {
+            Generation++;
+            TransformID = 0;
+            Applied = false;
+            AppliedToEnd = false;
+            Rewindable = true;
+            StartTime = 0;
+            EndTime = 0;
+            LoopDelay = 0;
+            LoopCount = 0;
+            HasStartValue = false;
+            CompletionTargetSequence = null;
+            AbortTargetSequence = null;
+        }
     }
 
     public abstract class Transform<TValue> : Transform
     {
         public TValue StartValue { get; protected set; }
         public TValue EndValue { get; protected internal set; }
+
+        protected override void ResetState()
+        {
+            base.ResetState();
+
+            StartValue = default;
+            EndValue = default;
+        }
     }
 
     public abstract class Transform<TValue, TEasing, T> : Transform<TValue>
@@ -105,6 +146,14 @@ namespace osu.Framework.Graphics.Transforms
         public T Target { get; internal set; }
 
         public TEasing Easing { get; internal set; }
+
+        protected override void ResetState()
+        {
+            base.ResetState();
+
+            Target = null;
+            Easing = default;
+        }
 
         public sealed override void Apply(double time)
         {

@@ -28,7 +28,15 @@ namespace osu.Framework.Graphics.Transforms
 
         private readonly T origin;
 
-        private readonly List<Transform> transforms = new List<Transform>(1); // the most common usage of transforms sees one transform being added.
+        /// <summary>
+        /// The <see cref="ITransformable"/> which this sequence operates on.
+        /// </summary>
+        internal T Origin => origin;
+
+        // The most common usage of transforms sees one transform being added, so the first is not in a list.
+        private TransformEntry firstTransform;
+        private List<TransformEntry> moreTransforms;
+        private int transformCount;
 
         private bool hasCompleted = true;
 
@@ -36,7 +44,7 @@ namespace osu.Framework.Graphics.Transforms
         private double currentTime;
         private double endTime => Math.Max(currentTime, lastEndTime);
 
-        private Transform last;
+        private TransformEntry last;
         private double lastEndTime;
 
         private bool hasEnd => lastEndTime != double.PositiveInfinity;
@@ -58,19 +66,30 @@ namespace osu.Framework.Graphics.Transforms
         {
             // As soon as we have an infinitely looping transform,
             // completion no longer makes sense.
-            last?.CompletionTargetSequence = null;
+            if (last.IsValid)
+                last.Transform.CompletionTargetSequence = null;
 
-            last = null;
+            last = default;
             lastEndTime = double.PositiveInfinity;
             hasCompleted = false;
         }
 
-        public TransformSequence<T> TransformTo<TValue>(string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None) =>
-            Append(o => o.TransformTo(propertyOrFieldName, newValue, duration, easing));
+        public TransformSequence<T> TransformTo<TValue>(string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None)
+        {
+            using (BeginAppend())
+                origin.TransformTo(propertyOrFieldName, newValue, duration, easing);
+
+            return this;
+        }
 
         public TransformSequence<T> TransformTo<TValue, TEasing>(string propertyOrFieldName, TValue newValue, double duration, TEasing easing)
             where TEasing : IEasingFunction
-            => Append(o => o.TransformTo(propertyOrFieldName, newValue, duration, easing));
+        {
+            using (BeginAppend())
+                origin.TransformTo(propertyOrFieldName, newValue, duration, easing);
+
+            return this;
+        }
 
         /// <summary>
         /// Adds an existing <see cref="Transform"/> operating on <see cref="origin"/> to this <see cref="TransformSequence{T}"/>.
@@ -84,24 +103,124 @@ namespace osu.Framework.Graphics.Transforms
                     $"{nameof(transform)} must operate upon {nameof(origin)}={origin}, but operates upon {transform.TargetTransformable}.");
             }
 
-            transforms.Add(transform);
+            add(new TransformEntry(transform), transform.EndTime);
+        }
 
-            transform.CompletionTargetSequence = null;
-            transform.AbortTargetSequence = this;
+        private void add(TransformEntry entry, double entryEndTime)
+        {
+            if (transformCount == 0)
+                firstTransform = entry;
+            else
+                (moreTransforms ??= new List<TransformEntry>()).Add(entry);
 
-            if (transform.IsLooping)
-                onLoopingTransform();
+            transformCount++;
+
+            // A transform which went back to its pool after it was removed (see Transform.Recycle) only keeps its place in time.
+            bool valid = entry.IsValid;
+
+            if (valid)
+            {
+                entry.Transform.CompletionTargetSequence = null;
+                entry.Transform.AbortTargetSequence = this;
+
+                if (entry.Transform.IsLooping)
+                    onLoopingTransform();
+            }
 
             // Update last transform for completion callback
-            if (last == null || transform.EndTime > lastEndTime)
+            if (last.Transform == null || entryEndTime > lastEndTime)
             {
-                last?.CompletionTargetSequence = null;
+                if (last.IsValid)
+                    last.Transform.CompletionTargetSequence = null;
 
-                last = transform;
-                last.CompletionTargetSequence = this;
-                lastEndTime = last.EndTime;
+                last = entry;
+
+                if (valid)
+                    last.Transform.CompletionTargetSequence = this;
+
+                lastEndTime = entryEndTime;
                 hasCompleted = false;
             }
+        }
+
+        private TransformEntry entryAt(int index) => index == 0 ? firstTransform : moreTransforms[index - 1];
+
+        private void clearTransforms()
+        {
+            firstTransform = default;
+            moreTransforms?.Clear();
+            transformCount = 0;
+        }
+
+        /// <summary>
+        /// Starts appending a transform to this sequence, as <see cref="Append(Generator)"/> does.
+        /// Until the returned scope is disposed, the first transform which a <see cref="TransformableExtensions"/> method adds
+        /// to <see cref="origin"/> goes into this sequence, and that method returns this sequence.
+        /// </summary>
+        /// <remarks>
+        /// This avoids the child sequence and the closure of a <see cref="Generator"/>.
+        /// Only use it around one method call, as further calls on the returned sequence operate on this sequence.
+        /// </remarks>
+        internal AppendScope BeginAppend()
+        {
+            var scope = origin.BeginAbsoluteSequence(currentTime, false);
+            var previousTarget = TransformSequenceAppendTarget.Current;
+            TransformSequenceAppendTarget.Current = this;
+            return new AppendScope(scope, previousTarget);
+        }
+
+        /// <summary>
+        /// Takes this sequence as the target of a <see cref="BeginAppend"/>, if it is the current one and operates on <paramref name="target"/>.
+        /// </summary>
+        internal static TransformSequence<T> TakeAppendTarget(T target)
+        {
+            if (TransformSequenceAppendTarget.Current is TransformSequence<T> sequence && ReferenceEquals(sequence.origin, target))
+            {
+                TransformSequenceAppendTarget.Current = null;
+                return sequence;
+            }
+
+            return null;
+        }
+
+        internal readonly struct AppendScope : IDisposable
+        {
+            private readonly TransformSequenceScope scope;
+            private readonly ITransformSequence previousTarget;
+
+            public AppendScope(TransformSequenceScope scope, ITransformSequence previousTarget)
+            {
+                this.scope = scope;
+                this.previousTarget = previousTarget;
+            }
+
+            public void Dispose()
+            {
+                TransformSequenceAppendTarget.Current = previousTarget;
+                scope.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// A transform of this sequence, with the <see cref="Transform.Generation"/> at which it was added.
+        /// </summary>
+        private readonly struct TransformEntry
+        {
+            public readonly Transform Transform;
+            public readonly int Generation;
+
+            public TransformEntry(Transform transform)
+            {
+                Transform = transform;
+                Generation = transform.Generation;
+            }
+
+            /// <summary>
+            /// Whether the transform is still the one which was added, and did not go back to its pool.
+            /// </summary>
+            public bool IsValid => Transform != null && Transform.Generation == Generation;
+
+            public bool Is(in TransformEntry other) => ReferenceEquals(Transform, other.Transform) && Generation == other.Generation;
         }
 
         /// <summary>
@@ -134,14 +253,28 @@ namespace osu.Framework.Graphics.Transforms
             if (!ReferenceEquals(child.origin, origin))
                 throw new InvalidOperationException($"May not append {nameof(TransformSequence<>)} with different origin.");
 
+            if (ReferenceEquals(child, this))
+                return this;
+
             var oldLast = last;
-            foreach (var t in child.transforms)
-                Add(t);
+
+            for (int i = 0; i < child.transformCount; i++)
+            {
+                var entry = child.entryAt(i);
+
+                // A recycled transform no longer has its end time, but only the last one of the child can become the last one here.
+                if (entry.IsValid)
+                    add(entry, entry.Transform.EndTime);
+                else if (entry.Is(child.last))
+                    add(entry, child.lastEndTime);
+                else
+                    add(entry, double.NegativeInfinity);
+            }
 
             // If we flatten a child into ourselves that already completed, then
             // we need to make sure to update the hasCompleted value, too, since
             // the already completed final transform will no longer fire any events.
-            if (oldLast != last)
+            if (!oldLast.Is(last))
                 hasCompleted = child.hasCompleted;
 
             return this;
@@ -305,7 +438,16 @@ namespace osu.Framework.Graphics.Transforms
         {
             double iterDuration = endTime - startTime + pause;
 
-            foreach (var t in transforms)
+            var sortedTransforms = new List<Transform>(transformCount);
+
+            for (int i = 0; i < transformCount; i++)
+            {
+                var entry = entryAt(i);
+                if (entry.IsValid)
+                    sortedTransforms.Add(entry.Transform);
+            }
+
+            foreach (var t in sortedTransforms)
             {
                 var tmpOnAbort = t.AbortTargetSequence;
                 t.AbortTargetSequence = null;
@@ -333,7 +475,6 @@ namespace osu.Framework.Graphics.Transforms
             }
 
             // This sort is required such that no abortions happen.
-            var sortedTransforms = new List<Transform>(transforms);
             sortedTransforms.Sort(Transform.COMPARER);
 
             foreach (var t in sortedTransforms)
@@ -429,13 +570,20 @@ namespace osu.Framework.Graphics.Transforms
 
         void ITransformSequence.TransformAborted()
         {
-            if (transforms.Count == 0)
+            if (transformCount == 0)
                 return;
 
             // No need for OnAbort events to trigger anymore, since
             // we are already aware of the abortion.
-            foreach (var t in transforms)
+            for (int i = 0; i < transformCount; i++)
             {
+                var entry = entryAt(i);
+
+                if (!entry.IsValid)
+                    continue;
+
+                var t = entry.Transform;
+
                 t.AbortTargetSequence = null;
                 t.CompletionTargetSequence = null;
 
@@ -443,8 +591,8 @@ namespace osu.Framework.Graphics.Transforms
                     t.TargetTransformable.RemoveTransform(t);
             }
 
-            transforms.Clear();
-            last = null;
+            clearTransforms();
+            last = default;
 
             onAbort?.Invoke();
         }
