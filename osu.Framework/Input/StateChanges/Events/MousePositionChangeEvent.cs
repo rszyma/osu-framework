@@ -11,12 +11,21 @@ namespace osu.Framework.Input.StateChanges.Events
         /// <summary>
         /// The last mouse position.
         /// </summary>
-        public readonly Vector2 LastPosition;
+        public Vector2 LastPosition { get; private set; }
 
         public MousePositionChangeEvent(InputState state, IInput input, Vector2 lastPosition)
             : base(state, input)
         {
             LastPosition = lastPosition;
+        }
+
+        /// <summary>
+        /// Prepares this event to be raised again for the same state and input.
+        /// </summary>
+        internal MousePositionChangeEvent Reset(Vector2 lastPosition)
+        {
+            LastPosition = lastPosition;
+            return this;
         }
     }
 }

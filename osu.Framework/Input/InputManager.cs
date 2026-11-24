@@ -476,6 +476,9 @@ namespace osu.Framework.Input
             foreach (var result in pendingInputs)
                 result.Apply(CurrentState, this);
 
+            foreach (var result in pendingInputs)
+                (result as IPooledInput)?.Release();
+
             if (CurrentState.Mouse.IsPositionValid)
             {
                 Debug.Assert(highFrequencyDrawables.Count == 0);
@@ -490,7 +493,7 @@ namespace osu.Framework.Input
                 {
                     // conditional avoid allocs of MouseMoveEvent when state is guaranteed to not have been mutated.
                     // can be removed if we pool/change UIEvent allocation to be more efficient.
-                    lastMouseMove ??= new MouseMoveEvent(CurrentState);
+                    lastMouseMove ??= reuse(ref idleMouseMoveEvent, CurrentState);
 
                     PropagateBlockableEvent(highFrequencyDrawables.AsSlimReadOnly(), lastMouseMove);
                 }
@@ -550,6 +553,7 @@ namespace osu.Framework.Input
 
                     if (input.GetType() == typeof(MousePositionAbsoluteInput) && previous.GetType() == typeof(MousePositionAbsoluteInput))
                     {
+                        ((IPooledInput)previous).Release();
                         pending[count - 1] = input;
                         continue;
                     }
@@ -557,6 +561,7 @@ namespace osu.Framework.Input
                     if (input.GetType() == typeof(MousePositionRelativeInput) && previous.GetType() == typeof(MousePositionRelativeInput))
                     {
                         ((MousePositionRelativeInput)previous).Delta += ((MousePositionRelativeInput)input).Delta;
+                        ((IPooledInput)input).Release();
                         continue;
                     }
                 }
@@ -730,7 +735,7 @@ namespace osu.Framework.Input
 
                     d.IsHovered = true;
 
-                    if (d.TriggerEvent(new HoverEvent(state)))
+                    if (d.TriggerEvent(getHoverEvent(state)))
                     {
                         hoverHandledDrawable = d;
                         break;
@@ -742,7 +747,7 @@ namespace osu.Framework.Input
             foreach (Drawable d in lastHoveredDrawables)
             {
                 d.IsHovered = false;
-                d.TriggerEvent(new HoverLostEvent(state));
+                d.TriggerEvent(getHoverLostEvent(state));
             }
 
             hoverEventsUpdated = true;
@@ -1028,7 +1033,40 @@ namespace osu.Framework.Input
                 manager.HandleButtonStateChange(e.State, e.Kind);
         }
 
-        private bool handleMouseMove(InputState state, Vector2 lastPosition) => PropagateBlockableEvent(PositionalInputQueue, lastMouseMove = new MouseMoveEvent(state, lastPosition));
+        private bool handleMouseMove(InputState state, Vector2 lastPosition) => PropagateBlockableEvent(PositionalInputQueue, lastMouseMove = reuse(ref mouseMoveEvent, state, lastPosition));
+
+        // Mouse move and hover events are raised for each mouse position change.
+        // Drawables do not keep events after their handler returns, so each input manager reuses one instance of each.
+        private MouseMoveEvent mouseMoveEvent;
+        private MouseMoveEvent idleMouseMoveEvent;
+        private HoverEvent hoverEvent;
+        private HoverLostEvent hoverLostEvent;
+
+        private static MouseMoveEvent reuse(ref MouseMoveEvent cached, InputState state, Vector2? lastPosition = null)
+        {
+            if (cached == null || cached.CurrentState != state)
+                return cached = new MouseMoveEvent(state, lastPosition);
+
+            return cached.Reset(lastPosition);
+        }
+
+        private HoverEvent getHoverEvent(InputState state)
+        {
+            if (hoverEvent == null || hoverEvent.CurrentState != state)
+                hoverEvent = new HoverEvent(state);
+
+            hoverEvent.Target = null;
+            return hoverEvent;
+        }
+
+        private HoverLostEvent getHoverLostEvent(InputState state)
+        {
+            if (hoverLostEvent == null || hoverLostEvent.CurrentState != state)
+                hoverLostEvent = new HoverLostEvent(state);
+
+            hoverLostEvent.Target = null;
+            return hoverLostEvent;
+        }
 
         private bool handleScroll(InputState state, Vector2 lastScroll, bool isPrecise) =>
             PropagateBlockableEvent(PositionalInputQueue, new ScrollEvent(state, state.Mouse.Scroll - lastScroll, isPrecise));
