@@ -1340,8 +1340,13 @@ namespace osu.Framework.Platform
         ///
         /// We limit things to the same rate we poll input at, to keep both gamers and their systems happy
         /// and (more) stutter-free.
+        ///
+        /// OSU_FRAMEWORK_MAXIMUM_FPS raises or lowers this limit.
+        /// On Linux the input thread hands input over as soon as it arrives, so a higher update rate
+        /// makes the input in each update frame newer, at the cost of more CPU and GPU time.
         /// </summary>
-        private const int maximum_sane_fps = GameThread.DEFAULT_ACTIVE_HZ;
+        private static readonly int maximum_sane_fps =
+            int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_MAXIMUM_FPS"), out int fps) && fps > 0 ? fps : GameThread.DEFAULT_ACTIVE_HZ;
 
         private void updateFrameSyncMode()
         {
