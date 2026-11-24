@@ -9,7 +9,9 @@ using System.Threading;
 using osu.Framework.Bindables;
 using osu.Framework.Development;
 using osu.Framework.Extensions.ObjectExtensions;
+using osu.Framework.Logging;
 using osu.Framework.Platform;
+using osu.Framework.Platform.Linux.Native;
 using osu.Framework.Statistics;
 using osu.Framework.Timing;
 
@@ -267,6 +269,9 @@ namespace osu.Framework.Threading
 
                 MakeCurrent();
 
+                if (LatencySensitive)
+                    applyLatencySensitiveScheduling();
+
                 OnInitialize();
 
                 Clock.Throttling = withThrottling;
@@ -278,6 +283,36 @@ namespace osu.Framework.Threading
                 initializedEvent.Set();
                 state.Value = GameThreadState.Running;
             }
+        }
+
+        /// <summary>
+        /// Whether this thread waits for events (such as input) and should run soon after one arrives.
+        /// </summary>
+        protected virtual bool LatencySensitive => false;
+
+        /// <summary>
+        /// Whether threads which this thread creates (such as the threads of a native library it initialises) are latency sensitive too.
+        /// </summary>
+        /// <remarks>
+        /// This only applies while this thread runs on its own native thread, so that in single-threaded execution
+        /// the threads of the whole game do not inherit it.
+        /// </remarks>
+        protected virtual bool LatencySensitiveChildThreads => false;
+
+        /// <summary>
+        /// The scheduler slice for <see cref="LatencySensitive"/> threads, shorter than the Linux default of about 3 ms.
+        /// </summary>
+        private static readonly TimeSpan latency_sensitive_slice = TimeSpan.FromMilliseconds(0.5);
+
+        private void applyLatencySensitiveScheduling()
+        {
+            if (RuntimeInfo.OS != RuntimeInfo.Platform.Linux)
+                return;
+
+            bool inheritable = LatencySensitiveChildThreads && Thread == System.Threading.Thread.CurrentThread;
+
+            if (SchedulerSlice.TrySetForCurrentThread(latency_sensitive_slice, inheritable))
+                Logger.Log($"{Name} thread uses a scheduler slice of {latency_sensitive_slice.TotalMilliseconds} ms{(inheritable ? ", and so do the threads it creates" : "")}.");
         }
 
         /// <summary>
