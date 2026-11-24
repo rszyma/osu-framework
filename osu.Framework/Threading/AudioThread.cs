@@ -41,6 +41,12 @@ namespace osu.Framework.Threading
         /// </remarks>
         internal static void RequestFrame() => wakeableSleep?.Wake();
 
+        protected override bool LatencySensitive => true;
+
+        // BASS creates its threads (such as the one which mixes for the output device) from this thread.
+        // The output thread runs every device period, and if it runs late, the device buffer can run out.
+        protected override bool LatencySensitiveChildThreads => true;
+
         public override bool IsCurrent => ThreadSafety.IsAudioThread;
 
         internal sealed override void MakeCurrent()

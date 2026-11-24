@@ -28,6 +28,8 @@ namespace osu.Framework.Threading
             }
         }
 
+        protected override bool LatencySensitive => true;
+
         public override bool IsCurrent => ThreadSafety.IsUpdateThread;
 
         internal sealed override void MakeCurrent()

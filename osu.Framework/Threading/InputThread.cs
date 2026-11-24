@@ -31,6 +31,8 @@ namespace osu.Framework.Threading
             Initialize(true);
         }
 
+        protected override bool LatencySensitive => true;
+
         public override bool IsCurrent => ThreadSafety.IsInputThread;
 
         internal sealed override void MakeCurrent()
