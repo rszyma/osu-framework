@@ -33,7 +33,10 @@ namespace osu.Framework.Audio
         {
             if (Items.Contains(item)) return;
 
-            if (item is IAdjustableAudioComponent adjustable)
+            // Binding again to the same component does nothing, so items which are added again (such as reused sample channels) stay bound once.
+            if (item is AdjustableAudioComponent component)
+                component.Adjustments.BindAdjustments(this);
+            else if (item is IAdjustableAudioComponent adjustable)
                 adjustable.BindAdjustments(this);
 
             Items.Add(item);
@@ -44,7 +47,9 @@ namespace osu.Framework.Audio
         {
             if (!Items.Contains(item)) return;
 
-            if (item is IAdjustableAudioComponent adjustable)
+            if (item is AdjustableAudioComponent component)
+                component.Adjustments.UnbindAdjustments(this);
+            else if (item is IAdjustableAudioComponent adjustable)
                 adjustable.UnbindAdjustments(this);
 
             Items.Remove(item);
