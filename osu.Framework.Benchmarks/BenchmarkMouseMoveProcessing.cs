@@ -35,10 +35,8 @@ namespace osu.Framework.Benchmarks
             for (int i = 0; i < EventsPerFrame; i++)
             {
                 t += 0.002f;
-                game.Input.Pending.Add(new MousePositionAbsoluteInput
-                {
-                    Position = new Vector2(683 + 500 * MathF.Sin(t * 3), 384 + 300 * MathF.Cos(t * 2))
-                });
+                // Rented like MouseHandler does, so the benchmark itself does not allocate.
+                game.Input.Pending.Add(MousePositionAbsoluteInput.Rent(new Vector2(683 + 500 * MathF.Sin(t * 3), 384 + 300 * MathF.Cos(t * 2))));
             }
 
             RunSingleFrame();

@@ -203,12 +203,12 @@ namespace osu.Framework.Input.Handlers.Mouse
         protected virtual void HandleMouseMove(Vector2 position)
         {
             absolutePositionReceived = true;
-            enqueueInput(new MousePositionAbsoluteInput { Position = position });
+            enqueueInput(MousePositionAbsoluteInput.Rent(position));
         }
 
         protected virtual void HandleMouseMoveRelative(Vector2 delta)
         {
-            enqueueInput(new MousePositionRelativeInput { Delta = delta * (float)Sensitivity.Value });
+            enqueueInput(MousePositionRelativeInput.Rent(delta * (float)Sensitivity.Value));
         }
 
         private void handleMouseDown(MouseButton button) => enqueueInput(new MouseButtonInput(button, true));
