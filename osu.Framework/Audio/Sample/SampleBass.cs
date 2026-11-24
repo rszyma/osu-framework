@@ -31,5 +31,7 @@ namespace osu.Framework.Audio.Sample
             mixer.Add(channel);
             return channel;
         }
+
+        protected override void OnChannelReused(SampleChannel channel) => mixer.Add(channel);
     }
 }

@@ -1,10 +1,10 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System.Collections.Generic;
 using osu.Framework.Audio.Mixing;
 using osu.Framework.Audio.Sample;
 using osu.Framework.Bindables;
-using osu.Framework.Lists;
 
 namespace osu.Framework.Graphics.Audio
 {
@@ -13,7 +13,14 @@ namespace osu.Framework.Graphics.Audio
     /// </summary>
     public partial class DrawableSample : DrawableAudioWrapper, ISample
     {
-        private readonly WeakList<SampleChannel> playingChannels = new WeakList<SampleChannel>();
+        /// <summary>
+        /// The channels which this sample returned and which are not disposed.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="Sample"/> reuses its channels, so this stays small.
+        /// It holds strong references, as a weak reference would allocate for each playback.
+        /// </remarks>
+        private readonly List<SampleChannel> channels = new List<SampleChannel>();
 
         private readonly ISample sample;
 
@@ -43,7 +50,12 @@ namespace osu.Framework.Graphics.Audio
         {
             var channel = sample.GetChannel();
 
-            playingChannels.Add(channel);
+            if (!channels.Contains(channel))
+            {
+                channels.RemoveAll(static c => c.IsDisposed);
+                channels.Add(channel);
+            }
+
             mixer?.Add(channel);
 
             return channel;
@@ -63,7 +75,7 @@ namespace osu.Framework.Graphics.Audio
 
             this.mixer = mixer.NewValue;
 
-            foreach (var channel in playingChannels)
+            foreach (var channel in channels)
             {
                 mixer.OldValue?.Remove(channel);
                 mixer.NewValue?.Add(channel);

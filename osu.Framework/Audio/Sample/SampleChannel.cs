@@ -21,7 +21,7 @@ namespace osu.Framework.Audio.Sample
 
         public virtual void Play()
         {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            EnsureAvailable();
 
             Played = true;
             OnPlay?.Invoke(this);
@@ -41,7 +41,47 @@ namespace osu.Framework.Audio.Sample
 
         public abstract bool Playing { get; }
 
-        public virtual bool Looping { get; set; }
+        private bool looping;
+
+        public virtual bool Looping
+        {
+            get => looping;
+            set => looping = value;
+        }
+
+        /// <summary>
+        /// Resets this channel after it stopped playing, so that it can be played again as a new playback.
+        /// Always called on the audio thread.
+        /// </summary>
+        /// <returns>Whether the channel was reset. If <c>false</c>, it cannot be reused and is disposed instead.</returns>
+        internal virtual bool Reset() => false;
+
+        /// <summary>
+        /// Whether this channel was reset and waits for its sample to return it again.
+        /// </summary>
+        internal volatile bool WaitingForReuse;
+
+        /// <summary>
+        /// Throws if this channel is disposed, or stopped and waits for reuse.
+        /// A channel which stopped playing is not restarted.
+        /// </summary>
+        protected void EnsureAvailable() => ObjectDisposedException.ThrowIf(IsDisposed || WaitingForReuse, this);
+
+        /// <summary>
+        /// Resets the state of <see cref="SampleChannel"/> for <see cref="Reset"/>.
+        /// </summary>
+        /// <returns>Whether the state could be reset.</returns>
+        protected bool ResetPlaybackState()
+        {
+            // The adjustment bindables may have been bound or changed by the user of the channel.
+            if (AdjustmentsUsed)
+                return false;
+
+            Played = false;
+            OnPlay = null;
+            looping = false;
+            return true;
+        }
 
         public override bool IsAlive => ManualFree ? base.IsAlive : base.IsAlive && Playing;
 

@@ -71,7 +71,7 @@ namespace osu.Framework.Tests.Visual.Audio
         }
 
         [Test]
-        public void TestChannelLifetime()
+        public void TestChannelReusedAfterPlaybackFinished()
         {
             SampleChannel channel = null;
 
@@ -93,7 +93,29 @@ namespace osu.Framework.Tests.Visual.Audio
             });
 
             AddUntilStep("wait for two audio frames", () => audioFrames >= 2);
-            AddAssert("channel 1 disposed", () => channel.IsDisposed);
+            AddAssert("channel 1 not disposed", () => !channel.IsDisposed);
+            AddAssert("channel 1 returned again", () => sample.GetChannel(), () => Is.SameAs(channel));
+            AddAssert("channel 1 not played", () => !channel.Played);
+
+            AddStep("play channel 1 again", () => channel.Play());
+            AddAssert("channel 1 playing", () => channel.Playing);
+            AddStep("stop channel 1", () => channel.Stop());
+        }
+
+        [Test]
+        public void TestChannelWithAdjustmentsNotReused()
+        {
+            SampleChannel channel = null;
+
+            AddStep("play channel 1 sample", () =>
+            {
+                channel = sample.GetChannel();
+                channel.Frequency.Value = 2;
+                channel.Play();
+            });
+            AddUntilStep("wait for channel 1 to end", () => !channel.Playing);
+            AddUntilStep("channel 1 disposed", () => channel.IsDisposed);
+            AddAssert("new channel returned", () => sample.GetChannel(), () => Is.Not.SameAs(channel));
         }
 
         [Test]
@@ -130,16 +152,19 @@ namespace osu.Framework.Tests.Visual.Audio
         }
 
         [Test]
-        public void TestChannelWithNoReferenceDisposedAfterPlaybackFinished()
+        public void TestManualFreeChannelNotReused()
         {
-            var channelRef = new WeakReference<SampleChannel>(null);
-            AddStep("play sample", () => channelRef.SetTarget(sample.Play()));
-            AddUntilStep("reference lost", () =>
+            SampleChannel channel = null;
+
+            AddStep("play sample", () =>
             {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                return !channelRef.TryGetTarget(out _);
+                channel = sample.GetChannel();
+                channel.ManualFree = true;
+                channel.Play();
             });
+            AddUntilStep("wait for channel to end", () => !channel.Playing);
+            AddAssert("new channel returned", () => sample.GetChannel(), () => Is.Not.SameAs(channel));
+            AddStep("dispose channel", () => channel.Dispose());
         }
 
         [Test]
