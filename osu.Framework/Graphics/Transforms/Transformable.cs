@@ -37,7 +37,7 @@ namespace osu.Framework.Graphics.Transforms
         /// <summary>
         /// Delay from the current time until new <see cref="Transform"/>s are started, in milliseconds.
         /// </summary>
-        protected double TransformDelay { get; private set; }
+        protected internal double TransformDelay { get; private set; }
 
         /// <summary>
         /// A lazily-initialized list of <see cref="Transform"/>s applied to this object.
@@ -272,45 +272,17 @@ namespace osu.Framework.Graphics.Transforms
         /// </summary>
         /// <param name="delay">The offset in milliseconds from current time. Note that this stacks with other nested sequences.</param>
         /// <param name="recursive">Whether this should be applied to all children. True by default.</param>
-        /// <returns>An <see cref="InvokeOnDisposal"/> to be used in a using() statement.</returns>
-        public IDisposable BeginDelayedSequence(double delay, bool recursive = true)
+        /// <returns>A <see cref="TransformSequenceScope"/> to be used in a using() statement.</returns>
+        public TransformSequenceScope BeginDelayedSequence(double delay, bool recursive = true)
         {
             EnsureTransformMutationAllowed();
 
             if (delay == 0)
-                return new ValueInvokeOnDisposal(() => { });
+                return default;
 
             AddDelay(delay, recursive);
-            double newTransformDelay = TransformDelay;
 
-            return new ValueInvokeOnDisposal<DelayedSequenceSender>(new DelayedSequenceSender(this, delay, recursive, newTransformDelay), static sender =>
-            {
-                if (!Precision.AlmostEquals(sender.NewTransformDelay, sender.Transformable.TransformDelay))
-                {
-                    throw new InvalidOperationException(
-                        $"{nameof(sender.Transformable.TransformStartTime)} at the end of delayed sequence is not the same as at the beginning, but should be. " +
-                        $"(begin={sender.NewTransformDelay} end={sender.Transformable.TransformDelay})");
-                }
-
-                sender.Transformable.AddDelay(-sender.Delay, sender.Recursive);
-            });
-        }
-
-        /// An ad-hoc struct used as a closure environment in <see cref="BeginDelayedSequence" />.
-        private readonly struct DelayedSequenceSender
-        {
-            public readonly Transformable Transformable;
-            public readonly double Delay;
-            public readonly bool Recursive;
-            public readonly double NewTransformDelay;
-
-            public DelayedSequenceSender(Transformable transformable, double delay, bool recursive, double newTransformDelay)
-            {
-                Transformable = transformable;
-                Delay = delay;
-                Recursive = recursive;
-                NewTransformDelay = newTransformDelay;
-            }
+            return TransformSequenceScope.Delayed(this, delay, recursive, TransformDelay);
         }
 
         /// <summary>
@@ -318,13 +290,13 @@ namespace osu.Framework.Graphics.Transforms
         /// </summary>
         /// <param name="newTransformStartTime">The new value for <see cref="TransformStartTime"/>.</param>
         /// <param name="recursive">Whether this should be applied to all children. True by default.</param>
-        /// <returns>An <see cref="InvokeOnDisposal"/> to be used in a using() statement.</returns>
+        /// <returns>A <see cref="TransformSequenceScope"/> to be used in a using() statement.</returns>
         /// <exception cref="InvalidOperationException">Absolute sequences should never be nested inside another existing sequence.</exception>
-        public virtual IDisposable BeginAbsoluteSequence(double newTransformStartTime, bool recursive = true)
+        public virtual TransformSequenceScope BeginAbsoluteSequence(double newTransformStartTime, bool recursive = true)
         {
             EnsureTransformMutationAllowed();
 
-            return createAbsoluteSequenceAction(newTransformStartTime);
+            return TransformSequenceScope.Absolute(createAbsoluteSequenceAction(newTransformStartTime));
         }
 
         internal virtual void CollectAbsoluteSequenceActionsFromSubTree(double newTransformStartTime, List<AbsoluteSequenceSender> actions)
