@@ -1315,7 +1315,7 @@ namespace osu.Framework.Graphics.Containers
         [ThreadStatic]
         private static List<AbsoluteSequenceSender> absoluteSequenceActions;
 
-        public override IDisposable BeginAbsoluteSequence(double newTransformStartTime, bool recursive = true)
+        public override TransformSequenceScope BeginAbsoluteSequence(double newTransformStartTime, bool recursive = true)
         {
             EnsureTransformMutationAllowed();
 
@@ -1333,18 +1333,8 @@ namespace osu.Framework.Graphics.Containers
 
             int sequenceLength = absoluteSequenceActions.Count - startCount;
 
-            return new ValueInvokeOnDisposal<AbsoluteSequenceRange>(new AbsoluteSequenceRange(absoluteSequenceActions, sequenceLength), static range =>
-            {
-                int startIndex = range.Sequence.Count - range.Length;
-
-                for (int i = startIndex; i < range.Sequence.Count; i++)
-                    range.Sequence[i].Dispose();
-
-                range.Sequence.RemoveRange(startIndex, range.Length);
-            });
+            return TransformSequenceScope.AbsoluteRange(absoluteSequenceActions, sequenceLength);
         }
-
-        private readonly record struct AbsoluteSequenceRange(List<AbsoluteSequenceSender> Sequence, int Length);
 
         internal override void CollectAbsoluteSequenceActionsFromSubTree(double newTransformStartTime, List<AbsoluteSequenceSender> actions)
         {
