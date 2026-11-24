@@ -216,8 +216,8 @@ namespace osu.Framework.Graphics.Containers
             if (cellLayout.IsValid)
                 return;
 
-            float[] widths = distribute(columnDimensions, DrawWidth - Padding.TotalHorizontal, getCellSizesAlongAxis(Axes.X, DrawWidth - Padding.TotalHorizontal));
-            float[] heights = distribute(rowDimensions, DrawHeight - Padding.TotalVertical, getCellSizesAlongAxis(Axes.Y, DrawHeight - Padding.TotalVertical));
+            float[] widths = distribute(columnDimensions, DrawWidth - Padding.TotalHorizontal, getCellSizesAlongAxis(Axes.X, DrawWidth - Padding.TotalHorizontal, ref columnSizes));
+            float[] heights = distribute(rowDimensions, DrawHeight - Padding.TotalVertical, getCellSizesAlongAxis(Axes.Y, DrawHeight - Padding.TotalVertical, ref rowSizes));
 
             for (int col = 0; col < cellColumns; col++)
             {
@@ -243,14 +243,19 @@ namespace osu.Framework.Graphics.Containers
         /// </summary>
         /// <param name="axis">The axis span.</param>
         /// <param name="spanLength">The absolute length of the span.</param>
+        /// <param name="sizes">The array to reuse for the sizes. It is replaced if it does not have the size of the span.</param>
         /// <returns>The size of all cells along the span of <paramref name="axis"/>.</returns>
         /// <exception cref="InvalidOperationException">If the <see cref="Dimension"/> for a cell is unsupported.</exception>
-        private float[] getCellSizesAlongAxis(Axes axis, float spanLength)
+        private float[] getCellSizesAlongAxis(Axes axis, float spanLength, ref float[] sizes)
         {
             var spanDimensions = axis == Axes.X ? columnDimensions : rowDimensions;
             int spanCount = axis == Axes.X ? cellColumns : cellRows;
 
-            float[] sizes = new float[spanCount];
+            // Reused between layouts, so that a layout does not allocate.
+            if (sizes.Length != spanCount)
+                sizes = new float[spanCount];
+            else
+                Array.Clear(sizes);
 
             for (int i = 0; i < spanCount; i++)
             {
@@ -317,6 +322,13 @@ namespace osu.Framework.Graphics.Containers
         private static float getCellWidth(Drawable cell) => shouldConsiderCell(cell) ? cell.BoundingBox.Width : 0;
         private static float getCellHeight(Drawable cell) => shouldConsiderCell(cell) ? cell.BoundingBox.Height : 0;
 
+        private float[] columnSizes = Array.Empty<float>();
+        private float[] rowSizes = Array.Empty<float>();
+
+        private readonly List<DimensionEntry> distributedDimensions = new List<DimensionEntry>();
+
+        private static readonly Dimension default_dimension = new Dimension();
+
         /// <summary>
         /// Distributes any available length along all distributed dimensions, if required.
         /// </summary>
@@ -326,23 +338,36 @@ namespace osu.Framework.Graphics.Containers
         /// <returns><paramref name="cellSizes"/>.</returns>
         private float[] distribute(Dimension[] dimensions, float spanLength, float[] cellSizes)
         {
-            // Indices of all distributed cells
-            int[] distributedIndices = Enumerable.Range(0, cellSizes.Length).Where(i => i >= dimensions.Length || dimensions[i].Mode == GridSizeMode.Distributed).ToArray();
+            // The dimensions of all distributed cells, ordered by their range (stable, as OrderBy was before).
+            distributedDimensions.Clear();
 
-            // The dimensions corresponding to all distributed cells
-            IEnumerable<DimensionEntry> distributedDimensions = distributedIndices.Select(i => new DimensionEntry(i, i >= dimensions.Length ? new Dimension() : dimensions[i]));
+            for (int i = 0; i < cellSizes.Length; i++)
+            {
+                if (i < dimensions.Length && dimensions[i].Mode != GridSizeMode.Distributed)
+                    continue;
+
+                var entry = new DimensionEntry(i, i >= dimensions.Length ? default_dimension : dimensions[i]);
+
+                int index = distributedDimensions.Count;
+                while (index > 0 && distributedDimensions[index - 1].Dimension.Range > entry.Dimension.Range)
+                    index--;
+
+                distributedDimensions.Insert(index, entry);
+            }
 
             // Total number of distributed cells
-            int distributionCount = distributedIndices.Length;
+            int distributionCount = distributedDimensions.Count;
 
             // Non-distributed size
-            float requiredSize = cellSizes.Sum();
+            float requiredSize = 0;
+            foreach (float size in cellSizes)
+                requiredSize += size;
 
             // Distribution size for _each_ distributed cell
             float distributionSize = Math.Max(0, spanLength - requiredSize) / distributionCount;
 
             // Write the sizes of distributed cells. Ordering is important to maximize excess at every step
-            foreach (var entry in distributedDimensions.OrderBy(d => d.Dimension.Range))
+            foreach (var entry in distributedDimensions)
             {
                 // Cells start off at their minimum size, and the total size should not exceed their maximum size
                 cellSizes[entry.Index] = Math.Min(entry.Dimension.MaxSize, entry.Dimension.MinSize + distributionSize);
