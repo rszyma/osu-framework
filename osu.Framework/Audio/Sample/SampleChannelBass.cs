@@ -147,7 +147,7 @@ namespace osu.Framework.Audio.Sample
         public override void Play()
         {
             // Check if this channel is disposed first to not set enqueuedPlaybackStart to true, as it makes Playing true.
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            EnsureAvailable();
 
             userRequestedPlay = true;
 
@@ -167,6 +167,30 @@ namespace osu.Framework.Audio.Sample
             base.Stop();
 
             EnqueueAction(stopAction);
+        }
+
+        internal override bool Reset()
+        {
+            // The amplitude processor reads from the channel handle.
+            if (bassAmplitudeProcessor != null || !ResetPlaybackState())
+                return false;
+
+            // The next playback gets a new handle (see playInternal()).
+            if (hasChannel)
+            {
+                if (Mixer is BassAudioMixer mixer)
+                    mixer.FreeStream(this);
+                else
+                    Bass.StreamFree(channel);
+
+                channel = 0;
+            }
+
+            playing = false;
+            userRequestedPlay = false;
+            enqueuedPlaybackStart = false;
+            ((IBassAudioChannel)this).MixerChannelPaused = true;
+            return true;
         }
 
         internal override void OnStateChanged()

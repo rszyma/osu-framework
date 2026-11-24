@@ -259,6 +259,18 @@ namespace osu.Framework.Audio.Mixing.Bass
             return ManagedBass.Bass.StreamFree(channel.Handle);
         }
 
+        /// <summary>
+        /// Frees a channel's stream, while the channel stays assigned to this mixer.
+        /// </summary>
+        /// <param name="channel">The <see cref="IBassAudioChannel"/> to free the stream of.</param>
+        internal void FreeStream(IBassAudioChannel channel)
+        {
+            Debug.Assert(CanPerformInline);
+
+            activeChannels.Remove(channel);
+            ManagedBass.Bass.StreamFree(channel.Handle);
+        }
+
         public void UpdateDevice(int deviceIndex)
         {
             // It's important that we re-create the mixer after a device change.
