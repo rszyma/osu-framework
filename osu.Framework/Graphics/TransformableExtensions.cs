@@ -33,7 +33,7 @@ namespace osu.Framework.Graphics
         /// <returns>A <see cref="TransformSequence{T}"/> to which further transforms can be added.</returns>
         public static TransformSequence<TThis> TransformTo<TThis, TValue>(this TThis t, string propertyOrFieldName, TValue newValue, double duration = 0, Easing easing = Easing.None)
             where TThis : class, ITransformable
-            => t.TransformTo(t.MakeTransform(propertyOrFieldName, newValue, duration, new DefaultEasingFunction(easing)));
+            => t.TransformTo(propertyOrFieldName, newValue, duration, new DefaultEasingFunction(easing));
 
         /// <summary>
         /// Transforms a given property or field member of a given <see cref="ITransformable"/> <typeparamref name="TThis"/> to <paramref name="newValue"/>.
@@ -53,7 +53,8 @@ namespace osu.Framework.Graphics
                                                                                    string grouping = null)
             where TThis : class, ITransformable
             where TEasing : IEasingFunction
-            => t.TransformTo(t.MakeTransform(propertyOrFieldName, newValue, duration, easing, grouping));
+            // Nothing outside the framework sees this transform, so it can go back to a pool once its target removed it.
+            => t.TransformTo(t.PopulateTransform(TransformCustom<TValue, TEasing, TThis>.Rent(propertyOrFieldName, grouping), newValue, duration, easing));
 
         /// <summary>
         /// Applies a <see cref="Transform"/> to a given <see cref="ITransformable"/>.
@@ -64,7 +65,7 @@ namespace osu.Framework.Graphics
         /// <returns>A <see cref="TransformSequence{T}"/> to which further transforms can be added.</returns>
         public static TransformSequence<TThis> TransformTo<TThis>(this TThis t, Transform transform) where TThis : class, ITransformable
         {
-            var result = new TransformSequence<TThis>(t);
+            var result = TransformSequence<TThis>.TakeAppendTarget(t) ?? new TransformSequence<TThis>(t);
             result.Add(transform);
             t.AddTransform(transform);
             return result;
