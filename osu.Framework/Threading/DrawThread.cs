@@ -20,6 +20,9 @@ namespace osu.Framework.Threading
             this.host = host;
         }
 
+        // The draw thread waits for frames from the update thread and for the GPU, and should run as soon as one is ready.
+        protected override bool LatencySensitive => true;
+
         public override bool IsCurrent => ThreadSafety.IsDrawThread;
 
         protected sealed override void OnInitialize()
