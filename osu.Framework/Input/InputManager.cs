@@ -468,6 +468,8 @@ namespace osu.Framework.Input
 
             var pendingInputs = GetPendingInputs();
 
+            coalesceMousePositionInputs(pendingInputs);
+
             if (pendingInputs.Count > 0)
                 lastMouseMove = null;
 
@@ -523,6 +525,46 @@ namespace osu.Framework.Input
                 GetButtonEventManagerFor(key).HandleRepeat(state);
                 keyboardRepeatTime += repeat_tick_rate;
             }
+        }
+
+        /// <summary>
+        /// Merges runs of consecutive mouse position inputs into one input.
+        /// </summary>
+        /// <remarks>
+        /// A high polling rate mouse reports several times per update frame, and each position change
+        /// propagates through the whole positional input queue and updates hover.
+        /// Merging keeps that cost at one position change per frame.
+        /// Other inputs (buttons, keys, scroll) split the runs, so they still happen at the same position and in the same order.
+        /// </remarks>
+        private static void coalesceMousePositionInputs(List<IInput> pending)
+        {
+            int count = 0;
+
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var input = pending[i];
+
+                if (count > 0)
+                {
+                    var previous = pending[count - 1];
+
+                    if (input.GetType() == typeof(MousePositionAbsoluteInput) && previous.GetType() == typeof(MousePositionAbsoluteInput))
+                    {
+                        pending[count - 1] = input;
+                        continue;
+                    }
+
+                    if (input.GetType() == typeof(MousePositionRelativeInput) && previous.GetType() == typeof(MousePositionRelativeInput))
+                    {
+                        ((MousePositionRelativeInput)previous).Delta += ((MousePositionRelativeInput)input).Delta;
+                        continue;
+                    }
+                }
+
+                pending[count++] = input;
+            }
+
+            pending.RemoveRange(count, pending.Count - count);
         }
 
         private readonly List<IInput> inputs = new List<IInput>();
