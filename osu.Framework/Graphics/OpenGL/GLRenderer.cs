@@ -127,13 +127,57 @@ namespace osu.Framework.Graphics.OpenGL
             base.BeginFrame(windowSize);
         }
 
+        /// <summary>
+        /// Whether to wait for the GPU to finish the previous frame without vertical sync.
+        /// Set OSU_FRAMEWORK_GPU_FENCE=1 to turn it on.
+        /// </summary>
+        /// <remarks>
+        /// When the GPU is the limit, this saves about one GPU frame of latency.
+        /// It is off by default: under compositors which composite shortly before vblank and scan the window out directly,
+        /// a frame then sometimes reaches the screen one refresh late, for reasons not yet known.
+        /// </remarks>
+        private static readonly bool wait_for_previous_frame = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_GPU_FENCE") == "1";
+
+        /// <summary>
+        /// Signalled when the GPU finished the last frame which was swapped without vertical sync.
+        /// </summary>
+        private IntPtr lastFrameFence;
+
         protected internal override void WaitUntilNextFrameReady()
         {
+            if (lastFrameFence == IntPtr.Zero)
+                return;
+
+            // Without vertical sync, nothing else limits how many frames the driver queues for the GPU (Mesa allows two).
+            // When the GPU is slower than the draw thread, a queued frame shows the state of an older update frame.
+            // Waiting for the previous frame here keeps one frame in flight, and the next frame takes the newest update frame once the GPU is free.
+            // This wait returns at once when the GPU keeps up.
+            MakeCurrent();
+            GL.ClientWaitSync(lastFrameFence, ClientWaitSyncFlags.SyncFlushCommandsBit, 1_000_000_000);
+            deleteLastFrameFence();
+        }
+
+        private void deleteLastFrameFence()
+        {
+            if (lastFrameFence == IntPtr.Zero)
+                return;
+
+            GL.DeleteSync(lastFrameFence);
+            lastFrameFence = IntPtr.Zero;
         }
 
         protected internal override void MakeCurrent() => openGLSurface.MakeCurrent(openGLSurface.WindowContext);
         protected internal override void ClearCurrent() => openGLSurface.ClearCurrent();
-        protected internal override void SwapBuffers() => openGLSurface.SwapBuffers();
+        protected internal override void SwapBuffers()
+        {
+            openGLSurface.SwapBuffers();
+
+            deleteLastFrameFence();
+
+            // With vertical sync, the host waits for the GPU after each swap already.
+            if (wait_for_previous_frame && !VerticalSync)
+                lastFrameFence = GL.FenceSync(SyncCondition.SyncGpuCommandsComplete, WaitSyncFlags.None);
+        }
         protected internal override void WaitUntilIdle() => GL.Finish();
 
         public bool BindVertexArray(int vaoId)
