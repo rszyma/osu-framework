@@ -25,6 +25,11 @@ namespace osu.Framework.Allocation
         private readonly Buffer[] buffers = new Buffer[buffer_count];
         private readonly Stopwatch stopwatch = new Stopwatch();
 
+        /// <summary>
+        /// Set when a write finishes, so that a reader can wait for it without spinning.
+        /// </summary>
+        private readonly ManualResetEventSlim writeFinished = new ManualResetEventSlim();
+
         private int writeIndex;
         private int flipIndex = 1;
         private int readIndex = 2;
@@ -57,13 +62,21 @@ namespace osu.Framework.Allocation
 
             while (true)
             {
+                // Reset before checking, so that a write which finishes after the check sets it again.
+                writeFinished.Reset();
+
                 flip(ref readIndex);
 
                 if (buffers[readIndex].LastUsage != UsageType.Read)
                     break;
 
-                if (timeout == 0 || stopwatch.ElapsedMilliseconds > timeout)
+                long remaining = timeout - stopwatch.ElapsedMilliseconds;
+
+                if (remaining <= 0)
                     return null;
+
+                // Check once more after the wait, also when it times out.
+                writeFinished.Wait((int)remaining);
             }
 
             Buffer usage = buffers[readIndex];
@@ -77,7 +90,10 @@ namespace osu.Framework.Allocation
         private void finishUsage(Buffer usage)
         {
             if (usage.LastUsage == UsageType.Write)
+            {
                 flip(ref writeIndex);
+                writeFinished.Set();
+            }
         }
 
         private void flip(ref int localIndex)
