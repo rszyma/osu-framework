@@ -1,6 +1,7 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using ManagedBass;
 using osu.Framework.Extensions.ObjectExtensions;
 
@@ -25,22 +26,30 @@ namespace osu.Framework.Audio.Mixing
         {
             this.fallbackMixer = fallbackMixer;
             Identifier = identifier;
+
+            addAction = c => add((IAudioChannel)c);
+            removeAction = c => remove((IAudioChannel)c, false);
+            removeAndReturnAction = c => remove((IAudioChannel)c, true);
         }
 
-        public void Add(IAudioChannel channel)
+        // Cached, so that moving a channel between mixers does not allocate.
+        private readonly Action<object> addAction;
+        private readonly Action<object> removeAction;
+        private readonly Action<object> removeAndReturnAction;
+
+        public void Add(IAudioChannel channel) => channel.EnqueueAction(addAction, channel);
+
+        private void add(IAudioChannel channel)
         {
-            channel.EnqueueAction(() =>
-            {
-                if (channel.Mixer == this)
-                    return;
+            if (channel.Mixer == this)
+                return;
 
-                // Ensure the channel is removed from its current mixer.
-                channel.Mixer?.Remove(channel, false);
+            // Ensure the channel is removed from its current mixer.
+            channel.Mixer?.Remove(channel, false);
 
-                AddInternal(channel);
+            AddInternal(channel);
 
-                channel.Mixer = this;
-            });
+            channel.Mixer = this;
         }
 
         public void Remove(IAudioChannel channel) => Remove(channel, true);
@@ -62,18 +71,20 @@ namespace osu.Framework.Audio.Mixing
             if (returnToDefault && fallbackMixer == null)
                 return;
 
-            channel.EnqueueAction(() =>
-            {
-                if (channel.Mixer != this)
-                    return;
+            channel.EnqueueAction(returnToDefault ? removeAndReturnAction : removeAction, channel);
+        }
 
-                RemoveInternal(channel);
-                channel.Mixer = null;
+        private void remove(IAudioChannel channel, bool returnToDefault)
+        {
+            if (channel.Mixer != this)
+                return;
 
-                // Add the channel back to the default mixer so audio can always be played.
-                if (returnToDefault)
-                    fallbackMixer.AsNonNull().Add(channel);
-            });
+            RemoveInternal(channel);
+            channel.Mixer = null;
+
+            // Add the channel back to the default mixer so audio can always be played.
+            if (returnToDefault)
+                fallbackMixer.AsNonNull().Add(channel);
         }
 
         /// <summary>

@@ -239,7 +239,7 @@ namespace osu.Framework.Audio.Track
 
         public override Task StopAsync()
         {
-            return EnqueueAction(() =>
+            return EnqueueActionAsync(() =>
             {
                 stopInternal();
                 isRunning = isPlayed = false;
@@ -269,7 +269,7 @@ namespace osu.Framework.Audio.Track
             StartAsync().WaitSafely();
         }
 
-        public override Task StartAsync() => EnqueueAction(() =>
+        public override Task StartAsync() => EnqueueActionAsync(() =>
         {
             if (startInternal())
                 isRunning = isPlayed = true;
@@ -311,7 +311,7 @@ namespace osu.Framework.Audio.Track
             double conservativeLength = Length == 0 ? double.MaxValue : lastSeekablePosition;
             double conservativeClamped = Math.Clamp(seek, 0, conservativeLength);
 
-            await EnqueueAction(() => seekInternal(seek)).ConfigureAwait(false);
+            await EnqueueActionAsync(() => seekInternal(seek)).ConfigureAwait(false);
 
             return conservativeClamped == seek;
         }
