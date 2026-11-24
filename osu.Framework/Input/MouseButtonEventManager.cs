@@ -173,7 +173,7 @@ namespace osu.Framework.Input
 
             InputManager.FocusedDrawableThisClick = null;
 
-            if (clicked != null)
+            if (clicked != null && Logger.Level <= LogLevel.Debug)
                 Logger.Log($"MouseClick handled by {clicked}.", LoggingTarget.Runtime, LogLevel.Debug);
         }
 
