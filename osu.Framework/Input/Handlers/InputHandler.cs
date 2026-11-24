@@ -4,7 +4,6 @@
 #nullable disable
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using osu.Framework.Bindables;
@@ -57,7 +56,15 @@ namespace osu.Framework.Input.Handlers
         {
         }
 
-        protected ConcurrentQueue<IInput> PendingInputs = new ConcurrentQueue<IInput>();
+        protected PendingInputQueue PendingInputs = new PendingInputQueue();
+
+        /// <summary>
+        /// Invoked after this handler received a button input (such as a key or a mouse button), on the thread which received it.
+        /// </summary>
+        internal Action ButtonInputReceived
+        {
+            set => PendingInputs.ButtonInputEnqueued = value;
+        }
 
         private readonly Lock pendingInputsRetrievalLock = new Lock();
 

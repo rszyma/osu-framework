@@ -40,6 +40,15 @@ namespace osu.Framework.Timing
         /// </summary>
         internal INativeSleep? CustomSleep { get; set; }
 
+        /// <summary>
+        /// Ends the current sleep of the frame limiter early, so that the next frame starts at once.
+        /// </summary>
+        /// <remarks>
+        /// This only has an effect with a <see cref="CustomSleep"/> which supports it.
+        /// The following frames keep the normal interval from the woken frame.
+        /// </remarks>
+        internal void Wake() => (CustomSleep as IWakeableSleep)?.Wake();
+
         internal ThrottledFrameClock()
         {
             if (RuntimeInfo.OS == RuntimeInfo.Platform.Windows)
@@ -71,6 +80,11 @@ namespace osu.Framework.Timing
             TimeSlept = sleepAndUpdateCurrent(Math.Max(0, excessFrameTime + accumulatedSleepError));
 
             accumulatedSleepError += excessFrameTime - TimeSlept;
+
+            // A sleep which was woken on purpose is not an error to make up for. Otherwise the next frame would sleep for
+            // the rest of the woken sleep too, and the frame after a button press would come late.
+            if (accumulatedSleepError > 0 && TimeSlept > 0 && CustomSleep is IWakeableSleep { LastSleepWoken: true })
+                accumulatedSleepError = 0;
 
             // Never allow the sleep error to become too negative and induce too many catch-up frames
             accumulatedSleepError = Math.Max(-1000 / 30.0, accumulatedSleepError);
