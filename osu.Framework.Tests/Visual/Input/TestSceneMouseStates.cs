@@ -157,8 +157,9 @@ namespace osu.Framework.Tests.Visual.Input
                 InputManager.MoveMouseTo(marginBox.ScreenSpaceDrawQuad.TopLeft);
                 InputManager.MoveMouseTo(marginBox.ScreenSpaceDrawQuad.BottomLeft);
             });
-            checkEventCount(move, 2);
-            checkLastPositionDelta(() => Vector2.Distance(marginBox.ScreenSpaceDrawQuad.TopLeft, marginBox.ScreenSpaceDrawQuad.BottomLeft));
+            // Moves in the same frame are merged into one move.
+            checkEventCount(move, 1);
+            checkLastPositionDelta(() => Vector2.Distance(marginBox.ScreenSpaceDrawQuad.BottomRight, marginBox.ScreenSpaceDrawQuad.BottomLeft));
         }
 
         [Test]
