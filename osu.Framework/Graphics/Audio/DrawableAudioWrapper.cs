@@ -50,6 +50,14 @@ namespace osu.Framework.Graphics.Audio
 
         private readonly AudioAdjustments adjustments = new AudioAdjustments();
 
+        // The aggregate adjustments of the parent, as sources of adjustments.
+        // These are bound to the parent instead of adding the parent's aggregates as sources,
+        // so that a change of parent (as for pooled drawables) does not allocate.
+        private readonly BindableNumber<double> parentVolume = new BindableDouble(1);
+        private readonly BindableNumber<double> parentBalance = new BindableDouble();
+        private readonly BindableNumber<double> parentFrequency = new BindableDouble(1);
+        private readonly BindableNumber<double> parentTempo = new BindableDouble(1);
+
         private IAggregateAudioAdjustment parentAdjustment;
         private IAudioMixer parentMixer;
 
@@ -58,6 +66,11 @@ namespace osu.Framework.Graphics.Audio
         private DrawableAudioWrapper()
         {
             AddLayout(fromParentLayout);
+
+            adjustments.AddAdjustment(AdjustableProperty.Volume, parentVolume);
+            adjustments.AddAdjustment(AdjustableProperty.Balance, parentBalance);
+            adjustments.AddAdjustment(AdjustableProperty.Frequency, parentFrequency);
+            adjustments.AddAdjustment(AdjustableProperty.Tempo, parentTempo);
         }
 
         /// <summary>
@@ -125,9 +138,30 @@ namespace osu.Framework.Graphics.Audio
 
             if (newAdjustments != parentAdjustment)
             {
-                if (parentAdjustment != null) adjustments.UnbindAdjustments(parentAdjustment);
+                if (parentAdjustment != null)
+                {
+                    parentVolume.UnbindFrom(parentAdjustment.AggregateVolume);
+                    parentBalance.UnbindFrom(parentAdjustment.AggregateBalance);
+                    parentFrequency.UnbindFrom(parentAdjustment.AggregateFrequency);
+                    parentTempo.UnbindFrom(parentAdjustment.AggregateTempo);
+                }
+
                 parentAdjustment = newAdjustments;
-                if (parentAdjustment != null) adjustments.BindAdjustments(parentAdjustment);
+
+                if (parentAdjustment != null)
+                {
+                    ((IBindable<double>)parentVolume).BindTo(parentAdjustment.AggregateVolume);
+                    ((IBindable<double>)parentBalance).BindTo(parentAdjustment.AggregateBalance);
+                    ((IBindable<double>)parentFrequency).BindTo(parentAdjustment.AggregateFrequency);
+                    ((IBindable<double>)parentTempo).BindTo(parentAdjustment.AggregateTempo);
+                }
+                else
+                {
+                    parentVolume.Value = 1;
+                    parentBalance.Value = 0;
+                    parentFrequency.Value = 1;
+                    parentTempo.Value = 1;
+                }
             }
 
             if (parentMixer != newMixer)
