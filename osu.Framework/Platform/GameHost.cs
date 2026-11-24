@@ -39,6 +39,7 @@ using osu.Framework.IO.Serialization;
 using osu.Framework.IO.Stores;
 using osu.Framework.Localisation;
 using osu.Framework.Logging;
+using osu.Framework.Platform.SDL3;
 using osu.Framework.Statistics;
 using osu.Framework.Threading;
 using osu.Framework.Timing;
@@ -753,6 +754,9 @@ namespace osu.Framework.Platform
                     Logger.Log("Aborting startup as no window could be created.");
                     return;
                 }
+
+                if (Window is SDL3Window sdlWindow)
+                    InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
 
                 initialiseInputHandlers();
 

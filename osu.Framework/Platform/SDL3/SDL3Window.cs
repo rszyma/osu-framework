@@ -30,6 +30,12 @@ namespace osu.Framework.Platform.SDL3
     {
         internal SDL_Window* SDLWindowHandle { get; private set; } = null;
 
+        /// <summary>
+        /// Creates a sleep for the thread which runs this window, which handles window events during the wait.
+        /// Returns <c>null</c> if the platform has no such sleep.
+        /// </summary>
+        internal virtual INativeSleep? CreateEventWaitSleep() => null;
+
         private readonly SDL3GraphicsSurface graphicsSurface;
         IGraphicsSurface IWindow.GraphicsSurface => graphicsSurface;
 
