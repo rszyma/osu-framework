@@ -128,6 +128,17 @@ namespace osu.Framework.Graphics.OpenGL
         }
 
         /// <summary>
+        /// Whether to wait for the GPU to finish the previous frame without vertical sync.
+        /// Set OSU_FRAMEWORK_GPU_FENCE=1 to turn it on.
+        /// </summary>
+        /// <remarks>
+        /// When the GPU is the limit, this saves about one GPU frame of latency.
+        /// It is off by default: under compositors which composite shortly before vblank and scan the window out directly,
+        /// a frame then sometimes reaches the screen one refresh late, for reasons not yet known.
+        /// </remarks>
+        private static readonly bool wait_for_previous_frame = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_GPU_FENCE") == "1";
+
+        /// <summary>
         /// Signalled when the GPU finished the last frame which was swapped without vertical sync.
         /// </summary>
         private IntPtr lastFrameFence;
@@ -164,7 +175,7 @@ namespace osu.Framework.Graphics.OpenGL
             deleteLastFrameFence();
 
             // With vertical sync, the host waits for the GPU after each swap already.
-            if (!VerticalSync)
+            if (wait_for_previous_frame && !VerticalSync)
                 lastFrameFence = GL.FenceSync(SyncCondition.SyncGpuCommandsComplete, WaitSyncFlags.None);
         }
         protected internal override void WaitUntilIdle() => GL.Finish();
