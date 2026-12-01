@@ -36,6 +36,8 @@ namespace osu.Framework.Timing
     /// Nor do slips of the compositor: a vblank which showed nothing new, although the newest frame ready for it (the backup before
     /// the missed primary, if any, which was ready a slot earlier) had more spare time than a primary which made its vblank within
     /// the last second. The compositor or the driver missed that vblank, not the frame, and no lead helps against that.
+    /// The same for a primary whose vblank showed an older frame which was itself shown later than planned: the compositor was still
+    /// a refresh behind.
     /// A frame (primary or backup) shown at an earlier vblank than planned, although it was ready about when planned,
     /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
     /// (faster than the draw time, as right after a hitch) says nothing about the lead.
@@ -389,6 +391,9 @@ namespace osu.Framework.Timing
                 {
                     // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
                     paced.Outcome = number == frame ? PrimaryOutcome.Made : number > frame ? PrimaryOutcome.Missed : PrimaryOutcome.NoInformation;
+
+                    if (number > frame && shown != null && shown.Target >= 0 && shown.Vblank < presentationTime - tolerance)
+                        paced.CompositorBehind = true;
                 }
                 else
                     continue;
@@ -496,7 +501,7 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            if (paced.NothingShown && isSlip(paced.Vblank, spare + paced.BackupSpacing))
+            if (paced.CompositorBehind || (paced.NothingShown && isSlip(paced.Vblank, spare + paced.BackupSpacing)))
             {
                 Statistics.Slips++;
                 return;
@@ -710,6 +715,11 @@ namespace osu.Framework.Timing
             /// Whether nothing of this game was shown at the vblank the frame was drawn for.
             /// </summary>
             public bool NothingShown;
+
+            /// <summary>
+            /// Whether the vblank the frame was drawn for showed an older frame which was itself shown later than planned.
+            /// </summary>
+            public bool CompositorBehind;
 
             /// <summary>
             /// How much earlier the backup before this frame was planned to be ready, or 0 without backups.

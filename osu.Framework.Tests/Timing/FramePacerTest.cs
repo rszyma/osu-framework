@@ -62,6 +62,11 @@ namespace osu.Framework.Tests.Timing
             private readonly Dictionary<ulong, long> starts = new Dictionary<ulong, long>();
             private readonly Queue<long> gpuQueue = new Queue<long>();
 
+            /// <summary>
+            /// Vblanks taken by a frame which slipped to them.
+            /// </summary>
+            private readonly HashSet<long> taken = new HashSet<long>();
+
             private long now;
             private long gpuFree;
             private long lastAge = -1;
@@ -111,6 +116,8 @@ namespace osu.Framework.Tests.Timing
                         readyReports.Add((ready, frame));
 
                     long vblank = (ready + latchLead + refresh - 1) / refresh * refresh;
+                    while (taken.Contains(vblank))
+                        vblank += refresh;
 
                     if (pending.TryGetValue(vblank, out ulong replaced))
                         discard(replaced);
@@ -155,13 +162,20 @@ namespace osu.Framework.Tests.Timing
 
                     if (random.NextDouble() < SlipChance)
                     {
-                        // Nothing new at this vblank; the frame is shown at the next one unless a newer frame is ready for it.
-                        if (pending.ContainsKey(vblank + refresh))
-                            discard(frame);
-                        else
-                            pending[vblank + refresh] = frame;
+                        // Like niri's direct scanout: the flip for this vblank completes a refresh late, so nothing new is shown at it,
+                        // the frame takes the next vblank, and frames ready for that one wait for the one after.
+                        if (pending.TryGetValue(vblank + refresh, out ulong next))
+                        {
+                            pending.Remove(vblank + refresh);
+                            pending[vblank + 2 * refresh] = next;
+                        }
+
+                        pending[vblank + refresh] = frame;
+                        taken.Add(vblank + refresh);
                         continue;
                     }
+
+                    taken.Remove(vblank);
 
                     long age = vblank - starts[frame];
                     if (lastAge >= 0 && Math.Abs(age - lastAge) > ms / 2)
@@ -341,6 +355,7 @@ namespace osu.Framework.Tests.Timing
 
             Assert.That(sim.Pacer.Lead, Is.LessThan(1800_000), "lead");
             Assert.That(sim.Total.Slips, Is.GreaterThan(30), "slips recognised");
+            Assert.That(sim.Total.CountedMisses, Is.LessThan(sim.Total.Slips), "misses which raised the lead");
         }
 
         [Test]
