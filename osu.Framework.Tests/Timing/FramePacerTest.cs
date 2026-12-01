@@ -64,9 +64,12 @@ namespace osu.Framework.Tests.Timing
                     now += drawTime + (random.Next(1000) == 0 ? 2 * ms : random.Next(200_000));
 
                     ulong frame = Pacer.BeforeSwap();
-                    Pacer.AfterSwap(frame, now);
 
-                    long ready = now + gpuTime;
+                    // The draw thread waits for the GPU.
+                    now += gpuTime;
+                    long ready = now;
+                    Pacer.AfterSwap(frame, ready);
+
                     long vblank = (ready + latchLead + refresh - 1) / refresh * refresh;
                     if (random.NextDouble() < SlipChance)
                         vblank += refresh;
@@ -108,13 +111,13 @@ namespace osu.Framework.Tests.Timing
         [TestCase(144)]
         public void TestConvergesForLateCompositor(double hz)
         {
-            // Needs about 1.2 + 0.8 = 2 ms between the swap and the vblank.
+            // Takes frames 1.2 ms before the vblank.
             var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
             sim.Run(5 * second);
             Assert.That(sim.Missed, Is.LessThan(30), "misses while learning");
 
             sim.Run(55 * second);
-            Assert.That(sim.Pacer.Floor, Is.InRange(1900_000, 2400_000), "floor");
+            Assert.That(sim.Pacer.Floor, Is.InRange(1100_000, 1600_000), "floor");
 
             int missedBefore = sim.Missed;
             sim.Run(60 * second);
@@ -131,7 +134,7 @@ namespace osu.Framework.Tests.Timing
             var sim = new Simulation(hz, refresh - 300_000, 800_000, 500_000);
             sim.Run(30 * second);
 
-            Assert.That(sim.Pacer.Floor, Is.InRange(refresh + 300_000, refresh + 900_000), "floor");
+            Assert.That(sim.Pacer.Floor, Is.InRange(refresh - 400_000, refresh + 100_000), "floor");
 
             int missedBefore = sim.Missed;
             sim.Run(60 * second);
@@ -145,7 +148,7 @@ namespace osu.Framework.Tests.Timing
             var sim = new Simulation(180, 1200_000, 800_000, 500_000) { SlipChance = 1.0 / 10800 };
             sim.Run(20 * 60 * second);
 
-            Assert.That(sim.Pacer.Floor, Is.InRange(1900_000, 2400_000), "floor");
+            Assert.That(sim.Pacer.Floor, Is.InRange(1100_000, 1600_000), "floor");
         }
 
         [Test]
