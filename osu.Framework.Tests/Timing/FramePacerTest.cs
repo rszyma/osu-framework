@@ -114,7 +114,9 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Missed, Is.LessThan(30), "misses while learning");
 
             sim.Run(55 * second);
-            Assert.That(sim.Pacer.Floor, Is.InRange(1900_000, 2400_000), "floor");
+
+            // About the 2 ms which frames need between their swap and the vblank, less the margin in the planned draw time.
+            Assert.That(sim.Pacer.Floor, Is.InRange(1600_000, 2400_000), "floor");
 
             int missedBefore = sim.Missed;
             sim.Run(60 * second);
@@ -149,21 +151,32 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
-        public void TestFloorComesDownSlowlyAfterForgettingMisses()
+        public void TestOutlierMissDoesNotKeepTheFloorHigh()
+        {
+            var floor = new PacerFloor();
+
+            // A loading hitch at startup, before any frame made its vblank: frames miss although swapped long before their vblank.
+            floor.OnMiss(1 * second, 10 * ms);
+            Assert.That(floor.Value, Is.EqualTo(10100_000));
+
+            // Down by 0.1 ms every 2 s while nothing misses.
+            for (long t = 1 * second; t <= 61 * second; t += 10 * ms)
+                floor.OnHit(t, 11 * ms);
+            Assert.That(floor.Value, Is.InRange(7000_000, 7200_000));
+        }
+
+        [Test]
+        public void TestDescentSlowsDownWithEachEpisodeOfMisses()
         {
             var floor = new PacerFloor();
             floor.OnMiss(0, 2 * ms);
-            Assert.That(floor.Value, Is.EqualTo(2100_000));
+            Assert.That(floor.DescentInterval, Is.EqualTo(2 * second));
 
-            // Remembered for 30 minutes, then down by 0.1 ms per minute.
-            long minute = 60 * second;
-            for (long t = 0; t <= 30 * minute; t += second)
-                floor.OnHit(t, 3 * ms);
-            Assert.That(floor.Value, Is.EqualTo(2100_000));
-
-            for (long t = 30 * minute; t <= 35 * minute; t += second)
-                floor.OnHit(t, 3 * ms);
-            Assert.That(floor.Value, Is.InRange(1550_000, 1650_000));
+            // Misses of one episode count once.
+            floor.OnMiss(1 * second, 2 * ms);
+            floor.OnMiss(20 * second, 2 * ms);
+            floor.OnMiss(21 * second, 2 * ms);
+            Assert.That(floor.DescentInterval, Is.EqualTo(4 * second));
         }
 
         [Test]
