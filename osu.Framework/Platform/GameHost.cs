@@ -40,6 +40,7 @@ using osu.Framework.IO.Stores;
 using osu.Framework.Localisation;
 using osu.Framework.Logging;
 using osu.Framework.Platform.Linux.Native;
+using osu.Framework.Platform.Linux.Wayland;
 using osu.Framework.Platform.SDL3;
 using osu.Framework.Statistics;
 using osu.Framework.Threading;
@@ -499,9 +500,54 @@ namespace osu.Framework.Platform
 
         private bool didRenderFrame;
 
+        /// <summary>
+        /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
+        /// </summary>
+        /// <remarks>
+        /// Only on Wayland with OpenGL, where the compositor reports when each frame reached the screen.
+        /// See <see cref="FramePacer"/>.
+        /// </remarks>
+        private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") != "0";
+
+        private WaylandFramePacing framePacing;
+        private bool framePacingCreated;
+        private bool? throttlingBeforePacing;
+
+        /// <summary>
+        /// Returns the frame pacing for this frame, or <c>null</c> when frames are not paced.
+        /// </summary>
+        private WaylandFramePacing getFramePacing(bool isVrr)
+        {
+            if (!frame_pacing_enabled || isVrr || Renderer.VerticalSync || !IsActive.Value)
+                return null;
+
+            if (!framePacingCreated)
+            {
+                framePacingCreated = true;
+
+                if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
+                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle);
+
+                Logger.Log(framePacing != null
+                    ? "Pacing draw frames to the display with Wayland presentation feedback."
+                    : "Frame pacing needs Wayland, OpenGL and the presentation-time protocol, so frames are not paced.");
+            }
+
+            return framePacing;
+        }
+
         protected virtual void DrawFrame()
         {
             Debug.Assert(Window != null);
+
+            bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
+            var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
+
+            if (pacing == null && throttlingBeforePacing is bool throttling)
+            {
+                DrawThread.Clock.Throttling = throttling;
+                throttlingBeforePacing = null;
+            }
 
             if (Root == null)
                 return;
@@ -521,6 +567,15 @@ namespace osu.Framework.Platform
 
             using (drawMonitor.BeginCollecting(PerformanceCollectionType.Sleep))
             {
+                if (pacing != null)
+                {
+                    bool paced = pacing.WaitForNextFrame(MaximumDrawHz);
+
+                    // The pacing sleeps until a paced frame should start, so the frame limiter must not sleep as well.
+                    throttlingBeforePacing ??= DrawThread.Clock.Throttling;
+                    DrawThread.Clock.Throttling = throttlingBeforePacing.Value && !paced;
+                }
+
                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
                 // Without this, the wait handle, internally used in the Veldrid-side implementation of `WaitUntilNextFrameReady()`,
                 // will potentially be in a bad state and take the timeout value (1 second) to recover.
@@ -572,7 +627,11 @@ namespace osu.Framework.Platform
                 Renderer.FinishFrame();
 
                 using (drawMonitor.BeginCollecting(PerformanceCollectionType.SwapBuffer))
+                {
+                    pacing?.BeforeSwap();
                     Swap();
+                    pacing?.AfterSwap();
+                }
 
                 Window.OnDraw();
                 didRenderFrame = true;

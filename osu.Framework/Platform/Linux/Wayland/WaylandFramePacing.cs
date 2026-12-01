@@ -1,0 +1,187 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Runtime.InteropServices;
+using osu.Framework.Logging;
+using osu.Framework.Platform.Linux.Native;
+using osu.Framework.Timing;
+
+namespace osu.Framework.Platform.Linux.Wayland
+{
+    /// <summary>
+    /// Paces the draw thread with a <see cref="FramePacer"/>, using the compositor's presentation feedback.
+    /// </summary>
+    internal sealed unsafe class WaylandFramePacing : IDisposable
+    {
+        private const int clock_monotonic = 1;
+        private const int timer_abstime = 1;
+        private const int eintr = 4;
+
+        /// <summary>
+        /// How often the pacing state is written to the performance log.
+        /// </summary>
+        private const long log_interval = 1_000_000_000;
+
+        [DllImport("libc")]
+        private static extern int clock_gettime(int clockId, UnixNativeSleep.TimeSpec* time);
+
+        [DllImport("libc")]
+        private static extern int clock_nanosleep(int clockId, int flags, UnixNativeSleep.TimeSpec* request, UnixNativeSleep.TimeSpec* remain);
+
+        private readonly WaylandPresentationFeedback feedback;
+        private readonly EglFrameReadyWatcher? readyWatcher;
+        private readonly FramePacer pacer;
+
+        private readonly Action<ulong, long> onDeadline;
+
+        private ulong swappingFrame;
+        private long lastLog = -1;
+
+        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher)
+        {
+            this.feedback = feedback;
+            this.readyWatcher = readyWatcher;
+
+            pacer = new FramePacer(readyTimesReported: readyWatcher != null)
+            {
+                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 0,
+            };
+
+            onDeadline = (_, deadline) => pacer.DeadlineReported(deadline, Now());
+
+            feedback.Presented += pacer.Presented;
+            feedback.Discarded += pacer.Discarded;
+            feedback.DeadlineReported += onDeadline;
+        }
+
+        /// <summary>
+        /// Call on the draw thread, with the GL context current.
+        /// </summary>
+        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface)
+        {
+            // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
+            bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
+
+            var feedback = WaylandPresentationFeedback.Create(display, surface, requestDeadlines);
+            if (feedback == null)
+                return null;
+
+            var readyWatcher = EglFrameReadyWatcher.Create(Now);
+
+            if (readyWatcher == null)
+                Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
+
+            return new WaylandFramePacing(feedback, readyWatcher);
+        }
+
+        /// <summary>
+        /// Sleeps until the next frame should start drawing.
+        /// Returns whether the frame is paced. If not, the frame limiter must limit the frame rate.
+        /// </summary>
+        /// <param name="maximumRate">The highest draw rate the frame limiter allows, in frames per second.</param>
+        public bool WaitForNextFrame(double maximumRate)
+        {
+            pacer.MaximumRate = maximumRate;
+
+            if (readyWatcher != null)
+            {
+                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
+                    pacer.FrameReady(frame, ready);
+            }
+
+            feedback.DispatchPending();
+
+            long now = Now();
+            logStatistics(now);
+
+            long start = pacer.NextFrameStart(now);
+            if (start > now)
+                sleepUntil(start);
+
+            pacer.BeginFrame(Now());
+            return pacer.NextIsPaced;
+        }
+
+        /// <summary>
+        /// Call right before the buffer swap.
+        /// </summary>
+        public void BeforeSwap()
+        {
+            swappingFrame = pacer.BeforeSwap();
+            feedback.RequestFeedback(swappingFrame);
+            readyWatcher?.Watch(swappingFrame);
+        }
+
+        /// <summary>
+        /// Call right after the buffer swap.
+        /// </summary>
+        public void AfterSwap()
+        {
+            pacer.AfterSwap(swappingFrame, Now());
+        }
+
+        public static long Now()
+        {
+            UnixNativeSleep.TimeSpec time;
+            clock_gettime(clock_monotonic, &time);
+            return time.Seconds * 1_000_000_000L + time.NanoSeconds;
+        }
+
+        private static void sleepUntil(long time)
+        {
+            var request = new UnixNativeSleep.TimeSpec
+            {
+                Seconds = (nint)(time / 1_000_000_000),
+                NanoSeconds = (nint)(time % 1_000_000_000),
+            };
+
+            while (clock_nanosleep(clock_monotonic, timer_abstime, &request, null) == eintr)
+            {
+            }
+        }
+
+        private void logStatistics(long now)
+        {
+            if (lastLog < 0)
+            {
+                lastLog = now;
+                return;
+            }
+
+            if (now - lastLog < log_interval)
+                return;
+
+            lastLog = now;
+
+            var stats = pacer.Statistics;
+            pacer.Statistics = default;
+
+            static string ms(long ns) => $"{ns / 1_000_000.0:0.00}";
+
+            string age = stats.AgeCount > 0
+                ? $"age min {ms(stats.AgeMin)} avg {ms(stats.AgeSum / stats.AgeCount)} max {ms(stats.AgeMax)} largest change {ms(stats.LargestAgeChange)} ms"
+                : "nothing shown";
+
+            string state = !pacer.Active ? "not pacing (no vblank timing)"
+                : pacer.FramesPerRefresh == 0 ? $"not pacing (a frame takes {ms(pacer.CpuCost)} ms on the CPU and {ms(pacer.GpuCost)} ms on the GPU, too much for a refresh of {ms(pacer.RefreshInterval)} ms)"
+                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} + {ms(pacer.DrawMargin)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
+
+            string miss = stats.LastMiss is PacerMiss last
+                ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, started {ms(last.StartedLate)} ms late, drew in {ms(last.DrawTime)} ms"
+                : string.Empty;
+
+            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, primary made {stats.PrimaryMade} missed {stats.PrimaryMissed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}, compositor slips {stats.Slips}, stretched {stats.Stretched}), shown early {stats.Early}, repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{miss}",
+                LoggingTarget.Performance);
+        }
+
+        public void Dispose()
+        {
+            feedback.Presented -= pacer.Presented;
+            feedback.Discarded -= pacer.Discarded;
+            feedback.DeadlineReported -= onDeadline;
+            feedback.Dispose();
+            readyWatcher?.Dispose();
+        }
+    }
+}
