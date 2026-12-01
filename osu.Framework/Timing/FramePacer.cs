@@ -29,7 +29,10 @@ namespace osu.Framework.Timing
     /// aiming at one missed primary per <see cref="target_miss_interval"/>: each primary which was ready on time but missed its vblank
     /// raises the lead by <see cref="lead_step"/>, and in between it comes down slowly, so it stays just above what the compositor needs.
     /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
-    /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped.
+    /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped,
+    /// nor do misses right after pacing (re)started, while frames from before can still be queued.
+    /// A primary shown at an earlier vblank than planned was ready so early that the compositor took it a refresh before:
+    /// the lead is too long, so it comes down by <see cref="lead_step"/>.
     ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
@@ -66,6 +69,11 @@ namespace osu.Framework.Timing
         /// </summary>
         private const long late_tolerance = lead_step;
 
+        /// <summary>
+        /// How long after pacing (re)started misses do not raise the lead.
+        /// </summary>
+        private const long settle_time = 500_000_000;
+
         private const int max_frames_per_refresh = 8;
         private const int max_frames_in_flight = 64;
         private const long load_window = 1_000_000_000;
@@ -96,6 +104,13 @@ namespace osu.Framework.Timing
 
         private long lastShownAt = long.MinValue;
         private long lastShownAge = -1;
+
+        /// <summary>
+        /// When frames started to be paced with the current number of slots, or -1 when they are not paced.
+        /// </summary>
+        private long pacedSince = -1;
+
+        private long lastPlanned = long.MinValue;
 
         private ulong nextFrame;
         private long lastTarget = long.MinValue;
@@ -140,7 +155,14 @@ namespace osu.Framework.Timing
         /// <summary>
         /// The busier of the CPU and the GPU per frame (in 9 of 10 recent frames).
         /// </summary>
-        public long FrameCost { get; private set; }
+        public long FrameCost => Math.Max(CpuCost, GpuCost);
+
+        /// <summary>
+        /// How long recent frames took on the CPU (until their swap returned) and on the GPU, in 9 of 10 frames.
+        /// </summary>
+        public long CpuCost { get; private set; }
+
+        public long GpuCost { get; private set; }
 
         public PacerStatistics Statistics;
 
@@ -160,13 +182,27 @@ namespace osu.Framework.Timing
             planned = null;
 
             if (!Active)
+            {
+                pacedSince = -1;
                 return now;
+            }
 
+            int slotsBefore = FramesPerRefresh;
             updateFramesPerRefresh(now);
 
             int slots = FramesPerRefresh;
+
             if (slots == 0)
+            {
+                pacedSince = -1;
                 return now;
+            }
+
+            // Also after a pause, such as while the window was not focused.
+            if (pacedSince < 0 || slots != slotsBefore || now - lastPlanned > settle_time)
+                pacedSince = now;
+
+            lastPlanned = now;
 
             long slot = refreshInterval / slots;
             long draw = DrawTime;
@@ -179,15 +215,16 @@ namespace osu.Framework.Timing
             long vblanks = divideRoundingUp(earliest - (lastVblank - currentLead), refreshInterval);
             long vblank = lastVblank + vblanks * refreshInterval;
             long primary = vblank - currentLead;
-            long slotsBefore = Math.Min(slots - 1, (primary - earliest) / slot);
-            long target = primary - slotsBefore * slot;
+            long earlierSlots = Math.Min(slots - 1, (primary - earliest) / slot);
+            long target = primary - earlierSlots * slot;
 
             planned = new PacedFrame
             {
                 Target = target,
                 Vblank = vblank,
-                Primary = slotsBefore == 0,
+                Primary = earlierSlots == 0,
                 Lead = currentLead,
+                Settling = now - pacedSince < settle_time,
             };
 
             return target - draw;
@@ -288,6 +325,9 @@ namespace osu.Framework.Timing
             {
                 shown.PresentedAt = presentationTime;
 
+                if (shown.Primary && shown.Outcome == PrimaryOutcome.Unknown && shown.Vblank > presentationTime + refresh / 2)
+                    shown.Outcome = PrimaryOutcome.Early;
+
                 if (shown.Start >= 0)
                     Statistics.RecordShownAge(presentationTime - shown.Start, ref lastShownAge);
 
@@ -357,10 +397,24 @@ namespace osu.Framework.Timing
 
                 inFlight.Remove(frame);
 
-                if (paced.Outcome == PrimaryOutcome.Made)
-                    Statistics.PrimaryMade++;
-                else if (paced.Outcome == PrimaryOutcome.Missed)
-                    onPrimaryMissed(paced);
+                switch (paced.Outcome)
+                {
+                    case PrimaryOutcome.Made:
+                        Statistics.PrimaryMade++;
+                        break;
+
+                    case PrimaryOutcome.Missed:
+                        onPrimaryMissed(paced);
+                        break;
+
+                    case PrimaryOutcome.Early:
+                        Statistics.PrimaryEarly++;
+
+                        // Unless already lowered since this frame was planned.
+                        if (paced.Lead - lead_step / 2 < lead)
+                            lead = Math.Max(0, lead - lead_step);
+                        break;
+                }
 
                 return;
             }
@@ -389,9 +443,10 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            if (paced.Lead + lead_step / 2 <= lead || refreshInterval <= 0)
+            if (paced.Lead + lead_step / 2 <= lead || paced.Settling || spare >= refreshInterval || refreshInterval <= 0)
             {
-                // Planned before the lead was raised for an earlier miss (this lead was not tried yet), or no longer pacing.
+                // Planned before the lead was raised for an earlier miss (this lead was not tried yet), right after pacing started,
+                // or ready a whole refresh before its vblank (no lead would have helped), or no longer pacing.
                 return;
             }
 
@@ -465,12 +520,13 @@ namespace osu.Framework.Timing
 
             if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
             {
-                FrameCost = 0;
+                CpuCost = GpuCost = 0;
                 FramesPerRefresh = limit;
                 return;
             }
 
-            FrameCost = Math.Max(quantile(cpuTimes, 0.9), quantile(gpuTimes, 0.9));
+            CpuCost = quantile(cpuTimes, 0.9);
+            GpuCost = quantile(gpuTimes, 0.9);
 
             // With room to spare, and more room to add a slot again, so that frames near the limit do not switch back and forth.
             int fits = (int)Math.Min(max_frames_per_refresh, refreshInterval * 9 / 10 / Math.Max(1, FrameCost));
@@ -518,6 +574,12 @@ namespace osu.Framework.Timing
             Unknown,
             Made,
             Missed,
+
+            /// <summary>
+            /// Shown at an earlier vblank than planned.
+            /// </summary>
+            Early,
+
             NoInformation,
         }
 
@@ -542,6 +604,11 @@ namespace osu.Framework.Timing
             /// The lead the frame was planned with.
             /// </summary>
             public long Lead;
+
+            /// <summary>
+            /// Whether the frame was planned right after pacing (re)started.
+            /// </summary>
+            public bool Settling;
 
             public long Start = -1;
             public long Swapped;
@@ -573,6 +640,11 @@ namespace osu.Framework.Timing
         /// Primary frames which missed their vblank, so that a backup (one slot older) or, without backups, the frame before was shown.
         /// </summary>
         public int PrimaryMissed;
+
+        /// <summary>
+        /// Primary frames shown at an earlier vblank than planned (the lead was too long).
+        /// </summary>
+        public int PrimaryEarly;
 
         /// <summary>
         /// Of <see cref="PrimaryMissed"/>, those which raised the lead.
