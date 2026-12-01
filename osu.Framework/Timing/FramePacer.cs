@@ -31,8 +31,9 @@ namespace osu.Framework.Timing
     /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
     /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped,
     /// nor do misses right after pacing (re)started, while frames from before can still be queued.
-    /// A frame (primary or backup) shown at an earlier vblank than planned was ready so early that the compositor took it a refresh before:
-    /// the lead is too long, so it comes down by <see cref="lead_step"/>.
+    /// A frame (primary or backup) shown at an earlier vblank than planned, although it was ready about when planned,
+    /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
+    /// (faster than the draw time, as right after a hitch) says nothing about the lead.
     ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
@@ -329,7 +330,7 @@ namespace osu.Framework.Timing
 
                 if (shown.Target >= 0 && shown.Vblank > presentationTime + refresh / 2)
                 {
-                    onEarly(shown);
+                    shown.ShownEarly = true;
 
                     if (shown.Primary)
                         shown.Outcome = PrimaryOutcome.Early;
@@ -404,6 +405,9 @@ namespace osu.Framework.Timing
 
                 inFlight.Remove(frame);
 
+                if (paced.ShownEarly)
+                    onEarly(paced);
+
                 switch (paced.Outcome)
                 {
                     case PrimaryOutcome.Made:
@@ -427,6 +431,9 @@ namespace osu.Framework.Timing
 
             inFlight.Remove(frame);
 
+            if (paced.ShownEarly)
+                onEarly(paced);
+
             if (paced.Target < 0)
                 Statistics.Unpaced++;
         }
@@ -438,8 +445,8 @@ namespace osu.Framework.Timing
         {
             Statistics.Early++;
 
-            // Unless already lowered since this frame was planned.
-            if (paced.Lead - lead_step / 2 < lead)
+            // Unless ready much earlier than planned, or already lowered since this frame was planned.
+            if (paced.Ready >= paced.Target - late_tolerance && paced.Lead - lead_step / 2 < lead)
                 lead = Math.Max(0, lead - lead_step);
         }
 
@@ -631,6 +638,7 @@ namespace osu.Framework.Timing
             public long Ready = -1;
             public long PresentedAt = -1;
             public bool WasDiscarded;
+            public bool ShownEarly;
             public PrimaryOutcome Outcome;
         }
     }

@@ -338,7 +338,10 @@ namespace osu.Framework.Tests.Timing
 
             Assert.That(sim.Pacer.Lead, Is.LessThanOrEqualTo(leadBefore + 250_000), "lead");
 
+            // Frames are ready long before planned while the draw time comes back down, and some land a refresh early.
+            // That is the draw time's error, not the lead's.
             sim.Run(5 * second);
+            Assert.That(sim.Pacer.Lead, Is.GreaterThanOrEqualTo(leadBefore - 500_000), "lead");
             Assert.That(sim.Pacer.DrawTime, Is.LessThan(2500_000), "draw time back down");
             Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "slots back up");
         }
@@ -398,12 +401,13 @@ namespace osu.Framework.Tests.Timing
             pacer.Presented(first, 5_556_000, 5_556_000, true);
             long lead = pacer.Lead;
 
-            pacer.BeginFrame(pacer.NextFrameStart(6 * ms));
+            long start = pacer.NextFrameStart(6 * ms);
+            pacer.BeginFrame(start);
             ulong paced = pacer.BeforeSwap();
-            pacer.AfterSwap(paced, 7 * ms);
-            pacer.FrameReady(paced, 8 * ms);
+            pacer.AfterSwap(paced, start + 100_000);
+            pacer.FrameReady(paced, start + pacer.DrawTime);
 
-            // Planned for 11.1 ms, but the compositor took it a refresh before. Nothing new is shown at 11.1 ms.
+            // Ready when planned for 11.1 ms, but the compositor took it a refresh before. Nothing new is shown at 11.1 ms.
             pacer.Presented(paced, 5_556_000, 5_556_000, true);
             pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
 
