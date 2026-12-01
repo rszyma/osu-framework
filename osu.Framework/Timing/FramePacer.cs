@@ -8,96 +8,189 @@ using System.Linq;
 namespace osu.Framework.Timing
 {
     /// <summary>
-    /// Times draw frames so that each one is swapped a learned time before the display's next vblank.
+    /// Times draw frames to the display, so that the frame shown at each vblank is always about equally old.
     /// </summary>
     /// <remarks>
     /// Without pacing, a game drawing faster than the display refreshes shows whichever frame was newest at the compositor's deadline,
     /// which was drawn anywhere up to one draw frame earlier. In fast movement that changing age shows as uneven steps.
-    /// With pacing, there is one frame per refresh, drawn at the same time before each vblank, so every shown frame has the same age.
     ///
-    /// The time a frame needs between its swap and the vblank (the lead) depends on the GPU and the compositor, so it is learned
-    /// from presentation feedback: whether each frame reached the vblank it was drawn for.
+    /// The pacer splits each refresh into <see cref="FramesPerRefresh"/> evenly spaced slots and draws one frame per slot.
+    /// The frame of the last slot (the primary) is planned to be ready <see cref="Lead"/> before the vblank, so the compositor shows it,
+    /// and every shown frame has the same age. The frames of the earlier slots are backups: when a primary is late,
+    /// the compositor shows the backup before it, which is only one slot older, instead of showing the previous refresh's frame again.
+    /// There are as many slots as the frame limiter allows and the CPU and the GPU keep up with.
+    /// When not even one frame per refresh keeps up, frames are not paced.
+    ///
+    /// A frame is planned to take <see cref="DrawTime"/>, from its start until the GPU finished it: a peak follower of the recent frames,
+    /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
+    /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
+    ///
+    /// The lead covers how long before the vblank the compositor takes the frame. It is learned from the presentation feedback,
+    /// aiming at one missed primary per <see cref="target_miss_interval"/>: each primary which was ready on time but missed its vblank
+    /// raises the lead by <see cref="lead_step"/>, and in between it comes down slowly, so it stays just above what the compositor needs.
+    /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
+    /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped.
+    ///
+    /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
     /// </remarks>
     internal sealed class FramePacer
     {
-        /// <summary>
-        /// The extra lead added for each missed vblank. It decays with <see cref="miss_extra_half_life"/>.
-        /// </summary>
-        private const long miss_step = 500_000;
-
-        private const long max_miss_extra = 3_000_000;
-        private const long miss_extra_half_life = 4_000_000_000;
-
-        private const int max_draw_samples = 256;
+        private const long lead_step = 250_000;
+        private const long initial_lead = 1_000_000;
+        private const long target_miss_interval = 10_000_000_000;
 
         /// <summary>
-        /// The draw time assumed before any was measured.
+        /// The lead comes down twice as fast after each interval this long without a counted miss (up to <see cref="max_descent_speedup"/>),
+        /// so that it recovers quickly when it is far too high.
         /// </summary>
+        private const long descent_speedup_interval = 20_000_000_000;
+
+        private const int max_descent_speedup = 16;
+
+        /// <summary>
+        /// The longest gap between presentations which counts for the descent of the lead, so that pauses do not lower it.
+        /// </summary>
+        private const long max_descent_gap = 100_000_000;
+
         private const long initial_draw_time = 1_000_000;
+        private const long max_draw_time_rise = 500_000;
 
-        private readonly Queue<long> drawTimes = new Queue<long>();
+        /// <summary>
+        /// The time constant of the draw time coming down (by 1/2000 of itself per millisecond), slow enough not to move the age visibly.
+        /// </summary>
+        private const long draw_time_decay = 2_000_000_000;
+
+        /// <summary>
+        /// Frames which are ready later than planned by more than this are late; their misses do not raise the lead.
+        /// </summary>
+        private const long late_tolerance = lead_step;
+
+        private const int max_frames_per_refresh = 8;
+        private const int max_frames_in_flight = 64;
+        private const long load_window = 1_000_000_000;
+        private const long load_update_interval = 100_000_000;
+
+        private readonly bool readyTimesReported;
+
+        /// <summary>
+        /// How long recent frames occupied the CPU (until their swap returned) and the GPU (not counting time waiting for the frame before).
+        /// One frame per slot keeps up when both fit into a slot.
+        /// </summary>
+        private readonly Queue<(long At, long Time)> cpuTimes = new Queue<(long, long)>(), gpuTimes = new Queue<(long, long)>();
+
         private readonly Dictionary<ulong, PacedFrame> inFlight = new Dictionary<ulong, PacedFrame>();
-        private readonly PacerFloor floor = new PacerFloor();
 
         private long lastVblank = -1;
         private long refreshInterval;
-        private long missExtra;
-        private long missExtraUpdated;
+        private double maximumRate = double.MaxValue;
+
+        private long lead = initial_lead;
+        private long leadUpdated = -1;
+        private long lastCountedMiss = -1;
+
+        private long drawTime = -1;
+        private long drawTimeUpdated;
+        private long lastReady = long.MinValue;
+        private long lastLoadUpdate = long.MinValue;
+
+        private long lastShownAt = long.MinValue;
+        private long lastShownAge = -1;
 
         private ulong nextFrame;
         private long lastTarget = long.MinValue;
         private long frameStart = -1;
-        private long frameTarget = -1;
-        private bool framePaced;
+        private PacedFrame? planned;
+
+        /// <param name="readyTimesReported">Whether <see cref="FrameReady"/> reports when the GPU finished each frame.</param>
+        public FramePacer(bool readyTimesReported = false)
+        {
+            this.readyTimesReported = readyTimesReported;
+        }
 
         /// <summary>
-        /// Whether the vblank timing is known, so that frames are paced.
+        /// Whether the vblank timing is known, so that frames can be paced.
         /// </summary>
         public bool Active => lastVblank >= 0 && refreshInterval > 0;
 
         public long RefreshInterval => refreshInterval;
 
         /// <summary>
-        /// How long before the targeted vblank frames are swapped.
+        /// How many frames are paced per refresh, or 0 when frames are not paced because not even one per refresh keeps up.
         /// </summary>
-        public long Lead => Math.Clamp(floor.Value + missExtra, 0, 2 * refreshInterval);
-
-        public long Floor => floor.Value;
-        public long MissExtra => missExtra;
+        public int FramesPerRefresh { get; private set; } = max_frames_per_refresh;
 
         /// <summary>
-        /// The slowest of the recent draw times (from the start of a frame until its swap returned).
+        /// How long before its vblank the primary frame should be ready.
         /// </summary>
-        public long DrawTime => drawTimes.Count > 0 ? drawTimes.Max() : initial_draw_time;
+        public long Lead => refreshInterval > 0 ? Math.Min(lead, refreshInterval) : lead;
+
+        /// <summary>
+        /// How long a frame is planned to take from its start until the GPU finished it, at most one refresh.
+        /// </summary>
+        public long DrawTime
+        {
+            get
+            {
+                long time = drawTime >= 0 ? drawTime : initial_draw_time;
+                return refreshInterval > 0 ? Math.Min(time, refreshInterval) : time;
+            }
+        }
+
+        /// <summary>
+        /// The busier of the CPU and the GPU per frame (in 9 of 10 recent frames).
+        /// </summary>
+        public long FrameCost { get; private set; }
 
         public PacerStatistics Statistics;
 
         /// <summary>
-        /// Returns when the next frame should start. Before the vblank timing is known, this is <paramref name="now"/>.
+        /// The highest draw rate the frame limiter allows, in frames per second. 0 or less means no limit.
+        /// </summary>
+        public double MaximumRate
+        {
+            set => maximumRate = value > 0 ? value : double.MaxValue;
+        }
+
+        /// <summary>
+        /// Returns when the next frame should start. When frames are not paced, this is <paramref name="now"/>.
         /// </summary>
         public long NextFrameStart(long now)
         {
-            framePaced = false;
+            planned = null;
 
             if (!Active)
                 return now;
 
-            long drawTime = DrawTime;
-            long lead = Lead;
+            updateFramesPerRefresh(now);
 
-            // The earliest vblank which can still be reached when the frame starts now.
-            long earliest = now + drawTime + lead;
-            long periods = Math.Max(0, divideRoundingUp(earliest - lastVblank, refreshInterval));
-            long target = lastVblank + periods * refreshInterval;
+            int slots = FramesPerRefresh;
+            if (slots == 0)
+                return now;
 
-            // Never two frames for one vblank.
-            if (target <= lastTarget + refreshInterval / 2)
-                target = lastTarget + refreshInterval;
+            long slot = refreshInterval / slots;
+            long draw = DrawTime;
+            long currentLead = Lead;
 
-            frameTarget = target;
-            framePaced = true;
-            return target - lead - drawTime;
+            // The earliest a frame can be ready, and never two frames for one slot.
+            long earliest = Math.Max(now + draw, lastTarget == long.MinValue ? long.MinValue : lastTarget + slot / 2 + 1);
+
+            // The first vblank whose primary can still be ready in time, and the earliest of its slots which can.
+            long vblanks = divideRoundingUp(earliest - (lastVblank - currentLead), refreshInterval);
+            long vblank = lastVblank + vblanks * refreshInterval;
+            long primary = vblank - currentLead;
+            long slotsBefore = Math.Min(slots - 1, (primary - earliest) / slot);
+            long target = primary - slotsBefore * slot;
+
+            planned = new PacedFrame
+            {
+                Target = target,
+                Vblank = vblank,
+                Primary = slotsBefore == 0,
+                Lead = currentLead,
+            };
+
+            return target - draw;
         }
 
         /// <summary>
@@ -115,20 +208,50 @@ namespace osu.Framework.Timing
         /// </summary>
         public void AfterSwap(ulong frame, long now)
         {
-            if (frameStart >= 0)
-                recordDrawTime(now - frameStart);
+            var paced = planned ?? new PacedFrame();
+            paced.Start = frameStart;
+            paced.Swapped = now;
 
-            inFlight[frame] = new PacedFrame(framePaced ? frameTarget : -1, now);
+            if (planned != null)
+                lastTarget = planned.Target;
 
-            if (framePaced)
-                lastTarget = frameTarget;
-
+            planned = null;
             frameStart = -1;
-            framePaced = false;
 
-            // Feedback can be lost, for example when the window is hidden.
-            if (inFlight.Count > 64)
+            if (inFlight.Count >= max_frames_in_flight)
+            {
+                // Feedback can be lost, for example when the window is hidden.
                 inFlight.Remove(inFlight.Keys.Min());
+            }
+
+            inFlight[frame] = paced;
+
+            if (paced.Start >= 0)
+                record(cpuTimes, now, now - paced.Start);
+
+            if (!readyTimesReported)
+                FrameReady(frame, now);
+        }
+
+        /// <summary>
+        /// The GPU finished <paramref name="frame"/> at <paramref name="readyTime"/>.
+        /// </summary>
+        public void FrameReady(ulong frame, long readyTime)
+        {
+            if (!inFlight.TryGetValue(frame, out var paced) || paced.Ready >= 0)
+                return;
+
+            paced.Ready = readyTime;
+
+            if (paced.Start >= 0)
+            {
+                recordDrawTime(readyTime - paced.Start, readyTime);
+                record(gpuTimes, readyTime, Math.Max(0, readyTime - Math.Max(paced.Swapped, lastReady)));
+            }
+
+            lastReady = Math.Max(lastReady, readyTime);
+
+            tryFinish(frame, paced);
         }
 
         /// <summary>
@@ -144,208 +267,353 @@ namespace osu.Framework.Timing
             {
                 // Tearing or a variable refresh rate: there is no vblank to pace to.
                 refreshInterval = 0;
-                inFlight.Remove(frame);
-                Statistics.Unpaced++;
+                if (inFlight.Remove(frame))
+                    Statistics.Unpaced++;
                 return;
             }
 
             refreshInterval = refresh;
-            if (presentationTime > lastVblank)
-                lastVblank = presentationTime;
+            lastVblank = Math.Max(lastVblank, presentationTime);
 
-            floor.Max = 2 * refresh;
+            Statistics.Shown++;
 
-            decayMissExtra(presentationTime);
+            if (lastShownAt != long.MinValue && presentationTime - lastShownAt > refresh * 3 / 2)
+                Statistics.Repeats += (int)((presentationTime - lastShownAt + refresh / 2) / refresh) - 1;
 
-            if (!inFlight.Remove(frame, out var paced) || paced.Target < 0)
+            lastShownAt = Math.Max(lastShownAt, presentationTime);
+
+            inFlight.TryGetValue(frame, out var shown);
+
+            if (shown != null)
             {
-                Statistics.Unpaced++;
+                shown.PresentedAt = presentationTime;
+
+                if (shown.Start >= 0)
+                    Statistics.RecordShownAge(presentationTime - shown.Start, ref lastShownAge);
+
+                if (shown.Target >= 0)
+                    descend(presentationTime);
+            }
+
+            // Which primaries made their vblank: presentations arrive in vblank order, so a primary of an earlier vblank
+            // which was not shown there missed it, and at this vblank the primary made it only if it is the frame shown.
+            long tolerance = refresh / 2;
+            List<ulong>? resolved = null;
+
+            foreach (var (number, paced) in inFlight)
+            {
+                if (!paced.Primary || paced.Outcome != PrimaryOutcome.Unknown)
+                    continue;
+
+                if (paced.Vblank < presentationTime - tolerance)
+                    paced.Outcome = PrimaryOutcome.Missed;
+                else if (paced.Vblank <= presentationTime + tolerance)
+                {
+                    // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
+                    paced.Outcome = number == frame ? PrimaryOutcome.Made : number > frame ? PrimaryOutcome.Missed : PrimaryOutcome.NoInformation;
+                }
+                else
+                    continue;
+
+                (resolved ??= new List<ulong>()).Add(number);
+            }
+
+            if (resolved != null)
+            {
+                foreach (ulong number in resolved)
+                    tryFinish(number, inFlight[number]);
+            }
+
+            if (shown != null && inFlight.ContainsKey(frame))
+                tryFinish(frame, shown);
+        }
+
+        /// <summary>
+        /// The compositor never showed <paramref name="frame"/>, as a newer frame replaced it before a vblank.
+        /// </summary>
+        public void Discarded(ulong frame)
+        {
+            Statistics.Discarded++;
+
+            if (!inFlight.TryGetValue(frame, out var paced))
+                return;
+
+            paced.WasDiscarded = true;
+            tryFinish(frame, paced);
+        }
+
+        /// <summary>
+        /// Learns from a frame once both its outcome and the time it was ready are known.
+        /// </summary>
+        private void tryFinish(ulong frame, PacedFrame paced)
+        {
+            if (paced.Ready < 0)
+                return;
+
+            if (paced.Primary)
+            {
+                if (paced.Outcome == PrimaryOutcome.Unknown)
+                    return;
+
+                inFlight.Remove(frame);
+
+                if (paced.Outcome == PrimaryOutcome.Made)
+                    Statistics.PrimaryMade++;
+                else if (paced.Outcome == PrimaryOutcome.Missed)
+                    onPrimaryMissed(paced);
+
                 return;
             }
 
-            long late = presentationTime - paced.Target;
-            long spare = paced.Target - paced.Swapped;
-            Statistics.RecordAge(presentationTime - paced.Swapped);
+            if (paced.PresentedAt < 0 && !paced.WasDiscarded)
+                return;
 
-            if (late > refresh / 2)
-            {
-                missExtra = Math.Min(missExtra + miss_step, max_miss_extra);
-
-                if (!floor.OnMiss(presentationTime, spare))
-                    Statistics.Slipped++;
-
-                Statistics.Missed++;
-                Statistics.LastMiss = new PacerMiss(late, spare, drawTimes.Count > 0 ? drawTimes.Last() : 0);
-            }
-            else
-            {
-                floor.OnHit(presentationTime, spare);
-                Statistics.Presented++;
-            }
-        }
-
-        public void Discarded(ulong frame)
-        {
             inFlight.Remove(frame);
-            Statistics.Discarded++;
+
+            if (paced.Target < 0)
+                Statistics.Unpaced++;
         }
 
-        private void recordDrawTime(long time)
+        private void onPrimaryMissed(PacedFrame paced)
         {
-            drawTimes.Enqueue(time);
-            while (drawTimes.Count > max_draw_samples)
-                drawTimes.Dequeue();
+            long spare = paced.Vblank - paced.Ready;
+            long now = Math.Max(paced.Ready, paced.Vblank);
+
+            Statistics.PrimaryMissed++;
+            Statistics.LastMiss = new PacerMiss(spare, paced.Start >= 0 ? paced.Ready - paced.Start : 0);
+
+            if (spare < 0 || paced.Ready > paced.Target + late_tolerance)
+            {
+                // Ready after its vblank, or later than planned: the frame's own fault.
+                Statistics.LateFrames++;
+                return;
+            }
+
+            if (paced.Lead + lead_step / 2 <= lead || refreshInterval <= 0)
+            {
+                // Planned before the lead was raised for an earlier miss (this lead was not tried yet), or no longer pacing.
+                return;
+            }
+
+            descend(now);
+            lead = Math.Min(lead + lead_step, refreshInterval);
+            lastCountedMiss = now;
+            Statistics.CountedMisses++;
         }
 
-        private void decayMissExtra(long now)
+        /// <summary>
+        /// Brings the lead down by the time passed, so that it finds the least lead which works.
+        /// </summary>
+        private void descend(long now)
         {
-            if (missExtra > 0 && now > missExtraUpdated)
-                missExtra = (long)(missExtra * Math.Pow(0.5, (now - missExtraUpdated) / (double)miss_extra_half_life));
+            if (leadUpdated < 0 || lastCountedMiss < 0)
+            {
+                leadUpdated = now;
+                lastCountedMiss = now;
+                return;
+            }
 
-            missExtraUpdated = now;
+            long passed = Math.Min(now - leadUpdated, max_descent_gap);
+            if (passed <= 0)
+                return;
+
+            leadUpdated = now;
+
+            int speedup = 1 << (int)Math.Min(4, (now - lastCountedMiss) / descent_speedup_interval);
+            speedup = Math.Min(speedup, max_descent_speedup);
+
+            lead = Math.Max(0, lead - lead_step * passed * speedup / target_miss_interval);
         }
 
-        private static long divideRoundingUp(long value, long divisor) => value <= 0 ? -(-value / divisor) : (value + divisor - 1) / divisor;
+        private void recordDrawTime(long time, long now)
+        {
+            if (drawTime < 0)
+            {
+                drawTime = refreshInterval > 0 ? Math.Min(time, refreshInterval) : time;
+                drawTimeUpdated = now;
+                return;
+            }
 
-        private readonly record struct PacedFrame(long Target, long Swapped);
+            if (now > drawTimeUpdated)
+            {
+                long passed = Math.Min(now - drawTimeUpdated, draw_time_decay);
+                drawTime -= drawTime * passed / draw_time_decay;
+                drawTimeUpdated = now;
+            }
+
+            if (time > drawTime)
+                drawTime = Math.Min(time, drawTime + max_draw_time_rise);
+
+            // A hitch longer than a refresh says nothing about the frames after it.
+            if (refreshInterval > 0)
+                drawTime = Math.Min(drawTime, refreshInterval);
+        }
+
+        private void updateFramesPerRefresh(long now)
+        {
+            if (lastLoadUpdate != long.MinValue && now - lastLoadUpdate < load_update_interval)
+                return;
+
+            lastLoadUpdate = now;
+
+            int limit = maximumRate >= double.MaxValue
+                ? max_frames_per_refresh
+                : (int)Math.Clamp(Math.Floor(maximumRate * refreshInterval / 1e9 + 1e-6), 1, max_frames_per_refresh);
+
+            trim(cpuTimes, now);
+            trim(gpuTimes, now);
+
+            if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
+            {
+                FrameCost = 0;
+                FramesPerRefresh = limit;
+                return;
+            }
+
+            FrameCost = Math.Max(quantile(cpuTimes, 0.9), quantile(gpuTimes, 0.9));
+
+            // With room to spare, and more room to add a slot again, so that frames near the limit do not switch back and forth.
+            int fits = (int)Math.Min(max_frames_per_refresh, refreshInterval * 9 / 10 / Math.Max(1, FrameCost));
+            int fitsEasily = (int)Math.Min(max_frames_per_refresh, refreshInterval * 8 / 10 / Math.Max(1, FrameCost));
+
+            if (fits < FramesPerRefresh || limit < FramesPerRefresh)
+                FramesPerRefresh = Math.Min(fits, limit);
+            else if (FramesPerRefresh < Math.Min(fitsEasily, limit))
+                FramesPerRefresh++;
+        }
+
+        private static void record(Queue<(long At, long Time)> samples, long at, long time)
+        {
+            samples.Enqueue((at, time));
+
+            // Bounded for draw rates far above the refresh rate.
+            while (samples.Count > 4096)
+                samples.Dequeue();
+        }
+
+        private static void trim(Queue<(long At, long Time)> samples, long now)
+        {
+            while (samples.Count > 0 && now - samples.Peek().At > load_window)
+                samples.Dequeue();
+        }
+
+        private static long quantile(Queue<(long At, long Time)> samples, double q)
+        {
+            if (samples.Count == 0)
+                return 0;
+
+            long[] sorted = samples.Select(s => s.Time).ToArray();
+            Array.Sort(sorted);
+            return sorted[(int)Math.Min(sorted.Length - 1, q * sorted.Length)];
+        }
+
+        private static long divideRoundingUp(long value, long divisor)
+        {
+            long quotient = value / divisor;
+            return value % divisor != 0 && (value > 0) == (divisor > 0) ? quotient + 1 : quotient;
+        }
+
+        private enum PrimaryOutcome
+        {
+            Unknown,
+            Made,
+            Missed,
+            NoInformation,
+        }
+
+        private sealed class PacedFrame
+        {
+            /// <summary>
+            /// When the frame was planned to be ready, or -1 when it was not paced.
+            /// </summary>
+            public long Target = -1;
+
+            /// <summary>
+            /// The vblank the frame was drawn for.
+            /// </summary>
+            public long Vblank;
+
+            /// <summary>
+            /// Whether the frame is the last one for its vblank.
+            /// </summary>
+            public bool Primary;
+
+            /// <summary>
+            /// The lead the frame was planned with.
+            /// </summary>
+            public long Lead;
+
+            public long Start = -1;
+            public long Swapped;
+            public long Ready = -1;
+            public long PresentedAt = -1;
+            public bool WasDiscarded;
+            public PrimaryOutcome Outcome;
+        }
     }
 
-    internal readonly record struct PacerMiss(long Late, long Spare, long DrawTime);
+    /// <summary>
+    /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), and its draw time.
+    /// </summary>
+    internal readonly record struct PacerMiss(long Spare, long DrawTime);
 
     internal struct PacerStatistics
     {
-        public int Presented;
-        public int Missed;
+        /// <summary>
+        /// Frames shown.
+        /// </summary>
+        public int Shown;
 
         /// <summary>
-        /// Misses which did not count for the lead, as frames with less spare time made their vblank.
+        /// Primary frames shown at their vblank.
         /// </summary>
-        public int Slipped;
+        public int PrimaryMade;
+
+        /// <summary>
+        /// Primary frames which missed their vblank, so that a backup (one slot older) or, without backups, the frame before was shown.
+        /// </summary>
+        public int PrimaryMissed;
+
+        /// <summary>
+        /// Of <see cref="PrimaryMissed"/>, those which raised the lead.
+        /// </summary>
+        public int CountedMisses;
+
+        /// <summary>
+        /// Of <see cref="PrimaryMissed"/>, those which were ready later than planned or after their vblank.
+        /// </summary>
+        public int LateFrames;
+
+        /// <summary>
+        /// Vblanks which showed no new frame.
+        /// </summary>
+        public int Repeats;
+
         public int Discarded;
         public int Unpaced;
         public PacerMiss? LastMiss;
 
         /// <summary>
-        /// Time from the swap to the frame on screen.
+        /// The age of each shown frame (from its start until it was shown), which should stay the same from frame to frame.
         /// </summary>
         public long AgeMin, AgeMax, AgeSum;
 
         public int AgeCount;
 
+        /// <summary>
+        /// The largest change of the age between two shown frames.
+        /// </summary>
         public long LargestAgeChange;
-        private long lastAge;
 
-        public void RecordAge(long age)
+        public void RecordShownAge(long age, ref long lastAge)
         {
             if (AgeCount == 0 || age < AgeMin) AgeMin = age;
             if (AgeCount == 0 || age > AgeMax) AgeMax = age;
-            if (AgeCount > 0) LargestAgeChange = Math.Max(LargestAgeChange, Math.Abs(age - lastAge));
+            if (lastAge >= 0) LargestAgeChange = Math.Max(LargestAgeChange, Math.Abs(age - lastAge));
 
             AgeSum += age;
             AgeCount++;
             lastAge = age;
-        }
-    }
-
-    /// <summary>
-    /// The lower bound of the lead, learned from the frames which missed their vblank.
-    /// </summary>
-    /// <remarks>
-    /// A frame swapped <c>spare</c> time before its vblank which missed it shows that frames need more than <c>spare</c>,
-    /// so the floor rises at once to just above it.
-    /// A miss is not counted when a frame with clearly less spare time made its vblank recently:
-    /// such a miss does not come from too short a lead (for example a hitch in the driver), and raising the lead would not prevent it.
-    /// Without counted misses, the floor comes down by <see cref="step"/> after each descent interval, so that a single outlier
-    /// (for example a loading hitch) does not keep it high. Each new episode of counted misses shows that the floor reached the edge,
-    /// and doubles the interval, so near the right lead the floor tests lower ever more rarely.
-    /// </remarks>
-    internal sealed class PacerFloor
-    {
-        private const long min = 250_000;
-        private const long step = 100_000;
-
-        /// <summary>
-        /// How much less spare time a frame which made its vblank must have had for a miss to count as unrelated to the lead.
-        /// This covers the variation in GPU time from frame to frame.
-        /// </summary>
-        private const long slip_tolerance = 300_000;
-
-        /// <summary>
-        /// How long hits are remembered for telling slips apart.
-        /// </summary>
-        private const long hit_memory = 5L * 60 * 1_000_000_000;
-
-        private const long initial_descent_interval = 2_000_000_000;
-        private const long max_descent_interval = 20L * 60 * 1_000_000_000;
-
-        /// <summary>
-        /// Counted misses closer together than this belong to one episode (for example one loading hitch).
-        /// </summary>
-        private const long episode_gap = 10_000_000_000;
-
-        public long Value { get; private set; } = min;
-
-        public long Max = 33_000_000;
-
-        public long DescentInterval { get; private set; } = initial_descent_interval;
-
-        /// <summary>
-        /// Hits, at most one per second, as a queue whose first entry has the smallest spare time.
-        /// </summary>
-        private readonly LinkedList<(long At, long Spare)> hits = new LinkedList<(long, long)>();
-
-        private long lastChange = -1;
-        private long lastCountedMiss = long.MinValue;
-
-        public void OnHit(long now, long spare)
-        {
-            if (hits.Last is { } last && last.Value.Spare <= spare && now - last.Value.At < 1_000_000_000)
-            {
-                // A hit with less spare time this second is enough.
-            }
-            else
-            {
-                while (hits.Last != null && hits.Last.Value.Spare >= spare)
-                    hits.RemoveLast();
-                hits.AddLast((now, spare));
-            }
-
-            forgetHits(now);
-
-            if (lastChange < 0)
-                lastChange = now;
-
-            if (now - lastChange >= DescentInterval && Value > min)
-            {
-                Value = Math.Max(Value - step, min);
-                lastChange = now;
-            }
-        }
-
-        /// <summary>
-        /// Records a miss of a frame which was swapped <paramref name="spare"/> before its vblank.
-        /// Returns whether it counts (otherwise frames with less spare time made their vblank recently).
-        /// </summary>
-        public bool OnMiss(long now, long spare)
-        {
-            forgetHits(now);
-
-            if (hits.First != null && hits.First.Value.Spare <= spare - slip_tolerance)
-                return false;
-
-            if (now - lastCountedMiss > episode_gap && lastCountedMiss != long.MinValue)
-                DescentInterval = Math.Min(DescentInterval * 2, max_descent_interval);
-
-            lastCountedMiss = now;
-            lastChange = now;
-            Value = Math.Clamp(Math.Max(Value, spare + step), min, Max);
-            return true;
-        }
-
-        private void forgetHits(long now)
-        {
-            while (hits.First != null && now - hits.First.Value.At > hit_memory)
-                hits.RemoveFirst();
         }
     }
 }

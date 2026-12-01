@@ -30,30 +30,54 @@ namespace osu.Framework.Platform.Linux.Wayland
         private static extern int clock_nanosleep(int clockId, int flags, UnixNativeSleep.TimeSpec* request, UnixNativeSleep.TimeSpec* remain);
 
         private readonly WaylandPresentationFeedback feedback;
-        private readonly FramePacer pacer = new FramePacer();
+        private readonly EglFrameReadyWatcher? readyWatcher;
+        private readonly FramePacer pacer;
 
         private ulong swappingFrame;
         private long lastLog = -1;
 
-        private WaylandFramePacing(WaylandPresentationFeedback feedback)
+        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher)
         {
             this.feedback = feedback;
+            this.readyWatcher = readyWatcher;
+
+            pacer = new FramePacer(readyTimesReported: readyWatcher != null);
 
             feedback.Presented += pacer.Presented;
             feedback.Discarded += pacer.Discarded;
         }
 
+        /// <summary>
+        /// Call on the draw thread, with the GL context current.
+        /// </summary>
         public static WaylandFramePacing? Create(IntPtr display, IntPtr surface)
         {
             var feedback = WaylandPresentationFeedback.Create(display, surface);
-            return feedback == null ? null : new WaylandFramePacing(feedback);
+            if (feedback == null)
+                return null;
+
+            var readyWatcher = EglFrameReadyWatcher.Create(Now);
+
+            if (readyWatcher == null)
+                Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
+
+            return new WaylandFramePacing(feedback, readyWatcher);
         }
 
         /// <summary>
         /// Sleeps until the next frame should start drawing.
         /// </summary>
-        public void WaitForNextFrame()
+        /// <param name="maximumRate">The highest draw rate the frame limiter allows, in frames per second.</param>
+        public void WaitForNextFrame(double maximumRate)
         {
+            pacer.MaximumRate = maximumRate;
+
+            if (readyWatcher != null)
+            {
+                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
+                    pacer.FrameReady(frame, ready);
+            }
+
             feedback.DispatchPending();
 
             long now = Now();
@@ -73,6 +97,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             swappingFrame = pacer.BeforeSwap();
             feedback.RequestFeedback(swappingFrame);
+            readyWatcher?.Watch(swappingFrame);
         }
 
         /// <summary>
@@ -81,7 +106,6 @@ namespace osu.Framework.Platform.Linux.Wayland
         public void AfterSwap()
         {
             pacer.AfterSwap(swappingFrame, Now());
-            feedback.DispatchPending();
         }
 
         public static long Now()
@@ -123,18 +147,18 @@ namespace osu.Framework.Platform.Linux.Wayland
             static string ms(long ns) => $"{ns / 1_000_000.0:0.00}";
 
             string age = stats.AgeCount > 0
-                ? $"swap to screen min {ms(stats.AgeMin)} avg {ms(stats.AgeSum / stats.AgeCount)} max {ms(stats.AgeMax)} largest change {ms(stats.LargestAgeChange)} ms"
-                : "no paced frames";
+                ? $"age min {ms(stats.AgeMin)} avg {ms(stats.AgeSum / stats.AgeCount)} max {ms(stats.AgeMax)} largest change {ms(stats.LargestAgeChange)} ms"
+                : "nothing shown";
 
-            string state = pacer.Active
-                ? $"lead {ms(pacer.Lead)} ms (floor {ms(pacer.Floor)}, miss extra {ms(pacer.MissExtra)}), draw {ms(pacer.DrawTime)} ms, refresh {ms(pacer.RefreshInterval)} ms"
-                : "not pacing (no vblank timing)";
+            string state = !pacer.Active ? "not pacing (no vblank timing)"
+                : pacer.FramesPerRefresh == 0 ? $"not pacing (a frame takes {ms(pacer.FrameCost)} ms, more than a refresh)"
+                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms, draw {ms(pacer.DrawTime)} ms, frame cost {ms(pacer.FrameCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
 
             string miss = stats.LastMiss is PacerMiss last
-                ? $" | last miss: {ms(last.Late)} ms late, swapped {ms(last.Spare)} ms before its vblank, drew in {ms(last.DrawTime)} ms"
+                ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, drew in {ms(last.DrawTime)} ms"
                 : string.Empty;
 
-            Logger.Log($"Frame pacing: {state} | presented {stats.Presented} missed {stats.Missed} (not from the lead {stats.Slipped}) discarded {stats.Discarded} unpaced {stats.Unpaced} | {age}{miss}",
+            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, primary made {stats.PrimaryMade} missed {stats.PrimaryMissed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}), repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{miss}",
                 LoggingTarget.Performance);
         }
 
@@ -143,6 +167,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             feedback.Presented -= pacer.Presented;
             feedback.Discarded -= pacer.Discarded;
             feedback.Dispose();
+            readyWatcher?.Dispose();
         }
     }
 }
