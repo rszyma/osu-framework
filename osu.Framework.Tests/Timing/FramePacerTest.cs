@@ -168,6 +168,7 @@ namespace osu.Framework.Tests.Timing
                 Total.Shown += s.Shown;
                 Total.PrimaryMade += s.PrimaryMade;
                 Total.PrimaryMissed += s.PrimaryMissed;
+                Total.PrimaryEarly += s.PrimaryEarly;
                 Total.CountedMisses += s.CountedMisses;
                 Total.LateFrames += s.LateFrames;
                 Total.Repeats += s.Repeats;
@@ -244,6 +245,46 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
+        public void TestSlowAndVaryingFramesDoNotPushTheLeadUp()
+        {
+            // Like an integrated GPU at 180 Hz: 2.7-3.7 ms per frame leaves room for one frame per refresh,
+            // and frames which finish early must not land a refresh early.
+            var sim = new Simulation(180, 1100_000, 2700_000, 500_000, framesPerRefresh: 8) { GpuJitter = 1000_000 };
+            sim.Run(30 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+
+            var before = sim.Total;
+            sim.Run(2 * 60 * second);
+
+            Assert.That(sim.Pacer.Lead, Is.LessThan(2500_000), "lead");
+            Assert.That(sim.Total.PrimaryEarly - before.PrimaryEarly, Is.Zero, "frames a refresh early");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(120), "repeats (only from frames slower than planned)");
+        }
+
+        [Test]
+        public void TestMissesAfterAPauseDoNotRaiseTheLead()
+        {
+            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+
+            ulong first = pacer.BeforeSwap();
+            pacer.AfterSwap(first, 1 * ms);
+            pacer.FrameReady(first, 2 * ms);
+            pacer.Presented(first, 5_556_000, 5_556_000, true);
+            long lead = pacer.Lead;
+
+            // The window was not focused, so nothing was paced for 20 s. The first paced frame after that misses.
+            const long later = 20 * second;
+            pacer.BeginFrame(pacer.NextFrameStart(later));
+            ulong paced = pacer.BeforeSwap();
+            pacer.AfterSwap(paced, later + 1 * ms);
+            pacer.FrameReady(paced, later + 2 * ms);
+            pacer.Presented(paced + 1, later + 50 * ms, 5_556_000, true);
+
+            Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(1));
+            Assert.That(pacer.Lead, Is.EqualTo(lead));
+        }
+
+        [Test]
         public void TestLoadingHitchDoesNotRaiseTheLead()
         {
             var sim = new Simulation(180, 1200_000, 800_000, 500_000);
@@ -306,6 +347,31 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
+        public void TestPrimaryShownARefreshEarlyLowersTheLead()
+        {
+            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+
+            ulong first = pacer.BeforeSwap();
+            pacer.AfterSwap(first, 1 * ms);
+            pacer.FrameReady(first, 2 * ms);
+            pacer.Presented(first, 5_556_000, 5_556_000, true);
+            long lead = pacer.Lead;
+
+            pacer.BeginFrame(pacer.NextFrameStart(6 * ms));
+            ulong paced = pacer.BeforeSwap();
+            pacer.AfterSwap(paced, 7 * ms);
+            pacer.FrameReady(paced, 8 * ms);
+
+            // Planned for 11.1 ms, but the compositor took it a refresh before. Nothing new is shown at 11.1 ms.
+            pacer.Presented(paced, 5_556_000, 5_556_000, true);
+            pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
+
+            Assert.That(pacer.Statistics.PrimaryEarly, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.PrimaryMissed, Is.Zero);
+            Assert.That(pacer.Lead, Is.LessThan(lead));
+        }
+
+        [Test]
         public void TestOutcomeWaitsForTheReadyTime()
         {
             var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
@@ -355,7 +421,7 @@ namespace osu.Framework.Tests.Timing
         [Explicit]
         public void Trace()
         {
-            var sim = new Simulation(180, 1200_000, 800_000, 500_000);
+            var sim = new Simulation(180, 1100_000, 2700_000, 500_000, framesPerRefresh: 8) { GpuJitter = 1000_000 };
 
             for (int i = 0; i < 20; i++)
             {
