@@ -251,11 +251,13 @@ namespace osu.Framework.Timing
     /// The lower bound of the lead, learned from the frames which missed their vblank.
     /// </summary>
     /// <remarks>
-    /// A frame swapped with <c>spare</c> time before its vblank and missed it shows that frames need more than <c>spare</c>.
-    /// The floor is just above the largest such spare time of the last <see cref="memory"/>.
-    /// A miss is not counted when a frame with clearly less spare time made its vblank in that time:
+    /// A frame swapped <c>spare</c> time before its vblank which missed it shows that frames need more than <c>spare</c>,
+    /// so the floor rises at once to just above it.
+    /// A miss is not counted when a frame with clearly less spare time made its vblank recently:
     /// such a miss does not come from too short a lead (for example a hitch in the driver), and raising the lead would not prevent it.
-    /// When the misses which set the floor are forgotten, it comes down slowly, so that a single miss finds the need again.
+    /// Without counted misses, the floor comes down by <see cref="step"/> after each descent interval, so that a single outlier
+    /// (for example a loading hitch) does not keep it high. Each new episode of counted misses shows that the floor reached the edge,
+    /// and doubles the interval, so near the right lead the floor tests lower ever more rarely.
     /// </remarks>
     internal sealed class PacerFloor
     {
@@ -269,32 +271,31 @@ namespace osu.Framework.Timing
         private const long slip_tolerance = 300_000;
 
         /// <summary>
-        /// How long misses and hits are remembered.
+        /// How long hits are remembered for telling slips apart.
         /// </summary>
-        private const long memory = 30L * 60 * 1_000_000_000;
+        private const long hit_memory = 5L * 60 * 1_000_000_000;
+
+        private const long initial_descent_interval = 2_000_000_000;
+        private const long max_descent_interval = 20L * 60 * 1_000_000_000;
 
         /// <summary>
-        /// How fast the floor comes down once the misses which set it are forgotten: 0.1 ms per minute.
+        /// Counted misses closer together than this belong to one episode (for example one loading hitch).
         /// </summary>
-        private const long descent_step = 100_000;
-
-        private const long descent_interval = 60_000_000_000;
+        private const long episode_gap = 10_000_000_000;
 
         public long Value { get; private set; } = min;
 
         public long Max = 33_000_000;
 
-        /// <summary>
-        /// Misses which count, as a queue whose first entry has the largest spare time.
-        /// </summary>
-        private readonly LinkedList<(long At, long Spare)> misses = new LinkedList<(long, long)>();
+        public long DescentInterval { get; private set; } = initial_descent_interval;
 
         /// <summary>
         /// Hits, at most one per second, as a queue whose first entry has the smallest spare time.
         /// </summary>
         private readonly LinkedList<(long At, long Spare)> hits = new LinkedList<(long, long)>();
 
-        private long lastUpdate = -1;
+        private long lastChange = -1;
+        private long lastCountedMiss = long.MinValue;
 
         public void OnHit(long now, long spare)
         {
@@ -309,7 +310,16 @@ namespace osu.Framework.Timing
                 hits.AddLast((now, spare));
             }
 
-            update(now);
+            forgetHits(now);
+
+            if (lastChange < 0)
+                lastChange = now;
+
+            if (now - lastChange >= DescentInterval && Value > min)
+            {
+                Value = Math.Max(Value - step, min);
+                lastChange = now;
+            }
         }
 
         /// <summary>
@@ -318,42 +328,24 @@ namespace osu.Framework.Timing
         /// </summary>
         public bool OnMiss(long now, long spare)
         {
-            forget(now);
+            forgetHits(now);
 
             if (hits.First != null && hits.First.Value.Spare <= spare - slip_tolerance)
-            {
-                update(now);
                 return false;
-            }
 
-            while (misses.Last != null && misses.Last.Value.Spare <= spare)
-                misses.RemoveLast();
-            misses.AddLast((now, spare));
+            if (now - lastCountedMiss > episode_gap && lastCountedMiss != long.MinValue)
+                DescentInterval = Math.Min(DescentInterval * 2, max_descent_interval);
 
-            update(now);
+            lastCountedMiss = now;
+            lastChange = now;
+            Value = Math.Clamp(Math.Max(Value, spare + step), min, Max);
             return true;
         }
 
-        private void forget(long now)
+        private void forgetHits(long now)
         {
-            while (misses.First != null && now - misses.First.Value.At > memory)
-                misses.RemoveFirst();
-            while (hits.First != null && now - hits.First.Value.At > memory)
+            while (hits.First != null && now - hits.First.Value.At > hit_memory)
                 hits.RemoveFirst();
-        }
-
-        private void update(long now)
-        {
-            forget(now);
-
-            long target = Math.Clamp(misses.First != null ? misses.First.Value.Spare + step : min, min, Max);
-            long elapsed = lastUpdate >= 0 ? now - lastUpdate : 0;
-            lastUpdate = now;
-
-            if (target >= Value)
-                Value = target;
-            else
-                Value = Math.Max(target, Value - elapsed * descent_step / descent_interval);
         }
     }
 }
