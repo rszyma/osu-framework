@@ -629,7 +629,13 @@ namespace osu.Framework.Platform
                 {
                     pacing?.BeforeSwap();
                     Swap();
-                    pacing?.AfterSwap();
+
+                    if (pacing != null)
+                    {
+                        // The pacing measures each frame until the GPU finished it. The draw thread sleeps until the next frame anyway.
+                        Renderer.WaitUntilIdle();
+                        pacing.AfterSwap();
+                    }
                 }
 
                 Window.OnDraw();
