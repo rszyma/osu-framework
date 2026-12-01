@@ -38,6 +38,14 @@ namespace osu.Framework.Timing
     /// the last second. The compositor or the driver missed that vblank, not the frame, and no lead helps against that.
     /// The same for a primary whose vblank showed an older frame which was itself shown later than planned: the compositor was still
     /// a refresh behind.
+    /// A burst of misses which raised the lead by <see cref="burst_rise"/> or more, each less than <see cref="burst_window"/> after the one before,
+    /// shows that the compositor's deadline jumped, as when it composites for a moment at a scene change, or right after the game came back.
+    /// Such jumps usually last only seconds, but the lead would take a minute or more to come down at its normal pace,
+    /// so <see cref="burst_window"/> after the burst's last miss the lead returns to where it was before the burst,
+    /// with a time constant of <see cref="burst_return_time"/>. A miss on the way back (the compositor still needs more, as its deadline
+    /// may come back down gradually) raises the lead as usual and pauses the return, twice as long after each such miss.
+    /// The return ends when the pause would be longer than <see cref="target_miss_interval"/>, so a lasting jump costs only a few more misses.
+    /// A single miss never starts a return, so that the lead does not keep going back to a lead which just missed.
     /// A frame (primary or backup) shown at an earlier vblank than planned, although it was ready about when planned,
     /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
     /// (faster than the draw time, as right after a hitch) says nothing about the lead.
@@ -63,6 +71,21 @@ namespace osu.Framework.Timing
         /// The longest gap between presentations which counts for the descent of the lead, so that pauses do not lower it.
         /// </summary>
         private const long max_descent_gap = 100_000_000;
+
+        /// <summary>
+        /// Counted misses less than this apart belong to one burst. The return after a burst starts this long after its last miss.
+        /// </summary>
+        private const long burst_window = 1_000_000_000;
+
+        /// <summary>
+        /// How much a burst of misses must raise the lead for the lead to return to where it was before the burst.
+        /// </summary>
+        private const long burst_rise = 2 * lead_step;
+
+        /// <summary>
+        /// The time constant of the lead's return to where it was before a burst of misses.
+        /// </summary>
+        private const long burst_return_time = 2_000_000_000;
 
         private const long initial_draw_time = 1_000_000;
         private const long max_draw_time_rise = 500_000;
@@ -124,6 +147,21 @@ namespace osu.Framework.Timing
         private long lead = initial_lead;
         private long leadUpdated = -1;
         private long lastCountedMiss = -1;
+
+        /// <summary>
+        /// The lead before the latest burst of counted misses, or -1 before the first.
+        /// </summary>
+        private long burstBase = -1;
+
+        /// <summary>
+        /// The lead to return to after a burst of misses, or -1 when not returning.
+        /// </summary>
+        private long returnTo = -1;
+
+        /// <summary>
+        /// How long after the last counted miss the return (re)starts.
+        /// </summary>
+        private long returnPause;
 
         private long drawTime = -1;
         private long drawTimeUpdated;
@@ -515,9 +553,30 @@ namespace osu.Framework.Timing
             }
 
             descend(now);
+
+            if (returnTo >= 0 && now - lastCountedMiss > returnPause)
+            {
+                // A miss while returning: the compositor still needs more. Pause the return for longer, or end it.
+                returnPause *= 2;
+
+                if (returnPause > target_miss_interval)
+                {
+                    returnTo = -1;
+                    burstBase = lead;
+                }
+            }
+            else if (returnTo < 0 && (burstBase < 0 || now - lastCountedMiss > burst_window))
+                burstBase = lead;
+
             lead = Math.Min(lead + lead_step, refreshInterval);
             lastCountedMiss = now;
             Statistics.CountedMisses++;
+
+            if (returnTo < 0 && lead - burstBase >= burst_rise)
+            {
+                returnTo = burstBase;
+                returnPause = burst_window;
+            }
         }
 
         /// <summary>
@@ -559,6 +618,14 @@ namespace osu.Framework.Timing
             speedup = Math.Min(speedup, max_descent_speedup);
 
             lead = Math.Max(0, lead - lead_step * passed * speedup / target_miss_interval);
+
+            if (returnTo >= 0 && now - lastCountedMiss > returnPause)
+            {
+                lead -= Math.Max(0, lead - returnTo) * passed / burst_return_time;
+
+                if (lead - returnTo < lead_step / 4)
+                    returnTo = -1;
+            }
         }
 
         private void recordDrawTime(long time, long now)
