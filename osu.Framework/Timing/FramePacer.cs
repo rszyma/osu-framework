@@ -18,8 +18,10 @@ namespace osu.Framework.Timing
     /// The frame of the last slot (the primary) is planned to be ready <see cref="Lead"/> before the vblank, so the compositor shows it,
     /// and every shown frame has the same age. The frames of the earlier slots are backups: when a primary is late,
     /// the compositor shows the backup before it, which is only one slot older, instead of showing the previous refresh's frame again.
-    /// There are as many slots as the frame limiter allows and the CPU and the GPU keep up with.
-    /// When not even one frame per refresh keeps up, frames are not paced.
+    /// There are as many slots as the frame limiter allows and the CPU and the GPU keep up with: slots are removed as soon as
+    /// the last quarter second shows they do not fit into 90% of a refresh, and added one at a time while the last second shows
+    /// they fit into 80%. One frame per refresh stays paced as long as frames fit into a refresh at all, as that is still
+    /// steadier than unpaced frames; only when they do not are frames not paced.
     ///
     /// A frame is planned to take <see cref="DrawTime"/>, from its start until the GPU finished it: a peak follower of the recent frames,
     /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
@@ -78,6 +80,11 @@ namespace osu.Framework.Timing
         private const int max_frames_per_refresh = 8;
         private const int max_frames_in_flight = 64;
         private const long load_window = 1_000_000_000;
+
+        /// <summary>
+        /// The recent frames by which slots are removed, so that a sudden heavier scene does not queue frames for long.
+        /// </summary>
+        private const long short_load_window = 250_000_000;
         private const long load_update_interval = 100_000_000;
 
         private readonly bool readyTimesReported;
@@ -548,18 +555,29 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            CpuCost = quantile(cpuTimes, 0.9);
-            GpuCost = quantile(gpuTimes, 0.9);
+            CpuCost = quantile(cpuTimes, 0.9, now - load_window);
+            GpuCost = quantile(gpuTimes, 0.9, now - load_window);
+
+            long recentCost = Math.Max(quantile(cpuTimes, 0.9, now - short_load_window), quantile(gpuTimes, 0.9, now - short_load_window));
+            long sustainedCost = Math.Max(recentCost, FrameCost);
 
             // With room to spare, and more room to add a slot again, so that frames near the limit do not switch back and forth.
-            int fits = (int)Math.Min(max_frames_per_refresh, refreshInterval * 9 / 10 / Math.Max(1, FrameCost));
-            int fitsEasily = (int)Math.Min(max_frames_per_refresh, refreshInterval * 8 / 10 / Math.Max(1, FrameCost));
+            int fits = slotsFitting(recentCost, 9, 10);
+            if (fits == 0 && recentCost <= refreshInterval)
+                fits = 1;
+
+            int fitsEasily = slotsFitting(sustainedCost, 8, 10);
+            if (fitsEasily == 0 && sustainedCost <= refreshInterval * 19 / 20)
+                fitsEasily = 1;
 
             if (fits < FramesPerRefresh || limit < FramesPerRefresh)
                 FramesPerRefresh = Math.Min(fits, limit);
             else if (FramesPerRefresh < Math.Min(fitsEasily, limit))
                 FramesPerRefresh++;
         }
+
+        private int slotsFitting(long cost, long numerator, long denominator) =>
+            cost <= 0 ? max_frames_per_refresh : (int)Math.Min(max_frames_per_refresh, refreshInterval * numerator / denominator / cost);
 
         private static void record(Queue<(long At, long Time)> samples, long at, long time)
         {
@@ -576,12 +594,13 @@ namespace osu.Framework.Timing
                 samples.Dequeue();
         }
 
-        private static long quantile(Queue<(long At, long Time)> samples, double q)
+        private static long quantile(Queue<(long At, long Time)> samples, double q, long since)
         {
-            if (samples.Count == 0)
+            long[] sorted = samples.Where(s => s.At >= since).Select(s => s.Time).ToArray();
+
+            if (sorted.Length == 0)
                 return 0;
 
-            long[] sorted = samples.Select(s => s.Time).ToArray();
             Array.Sort(sorted);
             return sorted[(int)Math.Min(sorted.Length - 1, q * sorted.Length)];
         }

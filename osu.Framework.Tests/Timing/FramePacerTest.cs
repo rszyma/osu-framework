@@ -38,6 +38,11 @@ namespace osu.Framework.Tests.Timing
             public long ExtraDrawTime;
 
             /// <summary>
+            /// Added to the GPU time of every frame, for example for a heavier scene.
+            /// </summary>
+            public long ExtraGpuTime;
+
+            /// <summary>
             /// Shown frames whose age differs from the one before by more than 0.5 ms.
             /// </summary>
             public int AgeSteps;
@@ -98,7 +103,7 @@ namespace osu.Framework.Tests.Timing
                     Pacer.AfterSwap(frame, now);
                     starts[frame] = frameStart;
 
-                    long ready = Math.Max(now, gpuFree) + gpuTime + (GpuJitter > 0 ? (long)(random.NextDouble() * GpuJitter) : 0);
+                    long ready = Math.Max(now, gpuFree) + gpuTime + ExtraGpuTime + (GpuJitter > 0 ? (long)(random.NextDouble() * GpuJitter) : 0);
                     gpuFree = ready;
                     gpuQueue.Enqueue(ready);
 
@@ -355,6 +360,24 @@ namespace osu.Framework.Tests.Timing
             var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: limit);
             sim.Run(10 * second);
             Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void TestHeavierSceneRemovesSlotsQuickly()
+        {
+            // A light loading screen, then a song select which takes 4.2 ms per frame on the GPU.
+            var sim = new Simulation(180, 1100_000, 700_000, 150_000, framesPerRefresh: 5);
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(5));
+
+            sim.ExtraGpuTime = 3500_000;
+            sim.Run(400 * ms);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1), "one frame per refresh still fits");
+
+            var before = sim.Total;
+            sim.Run(10 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(20), "repeats");
         }
 
         [Test]
