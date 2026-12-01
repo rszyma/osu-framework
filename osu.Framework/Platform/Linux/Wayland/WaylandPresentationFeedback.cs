@@ -144,29 +144,17 @@ namespace osu.Framework.Platform.Linux.Wayland
         }
 
         /// <summary>
-        /// Handles the events which arrived, without waiting for more.
+        /// Handles the events which SDL's event handling already read from the connection, without waiting for more.
         /// </summary>
+        /// <remarks>
+        /// This never reads from the connection itself: libwayland makes a reader wait until every thread which prepared a read
+        /// (SDL's, waiting for window events) reads too, which could stall the calling thread.
+        /// SDL reads the connection continuously for window events, and puts these events in this queue.
+        /// </remarks>
         public void DispatchPending()
         {
-            if (queue == IntPtr.Zero)
-                return;
-
-            while (Native.PrepareReadQueue(display, queue) != 0)
-            {
-                if (Native.DispatchQueuePending(display, queue) < 0)
-                    return;
-            }
-
-            Native.Flush(display);
-
-            var pollFd = new Native.PollFd { Fd = Native.GetFd(display), Events = Native.POLLIN };
-
-            if (Native.Poll(&pollFd, 1, 0) > 0)
-                Native.ReadEvents(display);
-            else
-                Native.CancelRead(display);
-
-            Native.DispatchQueuePending(display, queue);
+            if (queue != IntPtr.Zero)
+                Native.DispatchQueuePending(display, queue);
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -378,19 +366,6 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// </summary>
         private static class Native
         {
-            public const short POLLIN = 1;
-
-            [StructLayout(LayoutKind.Sequential)]
-            public struct PollFd
-            {
-                public int Fd;
-                public short Events;
-                public short REvents;
-            }
-
-            [DllImport("libc", EntryPoint = "poll")]
-            public static extern int Poll(PollFd* fds, nuint nfds, int timeout);
-
             public static IntPtr RegistryInterface;
             public static IntPtr SurfaceInterface;
             public static IntPtr OutputInterface;
@@ -407,11 +382,6 @@ namespace osu.Framework.Platform.Linux.Wayland
             private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> getUserData;
             private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> roundtripQueue;
             private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> dispatchQueuePending;
-            private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int> prepareReadQueue;
-            private static delegate* unmanaged[Cdecl]<IntPtr, int> readEvents;
-            private static delegate* unmanaged[Cdecl]<IntPtr, void> cancelRead;
-            private static delegate* unmanaged[Cdecl]<IntPtr, int> flush;
-            private static delegate* unmanaged[Cdecl]<IntPtr, int> getFd;
 
             private static bool? loaded;
 
@@ -443,11 +413,6 @@ namespace osu.Framework.Platform.Linux.Wayland
                     getUserData = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)export("wl_proxy_get_user_data");
                     roundtripQueue = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)export("wl_display_roundtrip_queue");
                     dispatchQueuePending = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)export("wl_display_dispatch_queue_pending");
-                    prepareReadQueue = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)export("wl_display_prepare_read_queue");
-                    readEvents = (delegate* unmanaged[Cdecl]<IntPtr, int>)export("wl_display_read_events");
-                    cancelRead = (delegate* unmanaged[Cdecl]<IntPtr, void>)export("wl_display_cancel_read");
-                    flush = (delegate* unmanaged[Cdecl]<IntPtr, int>)export("wl_display_flush");
-                    getFd = (delegate* unmanaged[Cdecl]<IntPtr, int>)export("wl_display_get_fd");
 
                     return (loaded = true).Value;
                 }
@@ -475,11 +440,6 @@ namespace osu.Framework.Platform.Linux.Wayland
             public static IntPtr GetUserData(IntPtr proxy) => getUserData(proxy);
             public static int RoundtripQueue(IntPtr display, IntPtr queue) => roundtripQueue(display, queue);
             public static int DispatchQueuePending(IntPtr display, IntPtr queue) => dispatchQueuePending(display, queue);
-            public static int PrepareReadQueue(IntPtr display, IntPtr queue) => prepareReadQueue(display, queue);
-            public static int ReadEvents(IntPtr display) => readEvents(display);
-            public static void CancelRead(IntPtr display) => cancelRead(display);
-            public static int Flush(IntPtr display) => flush(display);
-            public static int GetFd(IntPtr display) => getFd(display);
         }
     }
 }

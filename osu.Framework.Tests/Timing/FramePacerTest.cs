@@ -15,39 +15,64 @@ namespace osu.Framework.Tests.Timing
         private const long second = 1000 * ms;
 
         /// <summary>
-        /// A compositor which takes the newest ready frame <paramref name="latchLead"/> before each vblank.
+        /// A game drawing paced frames, a GPU which works through them in order,
+        /// and a compositor which shows the newest frame that was ready <c>latchLead</c> before each vblank.
         /// </summary>
         private class Simulation
         {
-            public readonly FramePacer Pacer = new FramePacer();
-
-            public int Frames, Missed, OnTarget;
-            public readonly List<long> Leads = new List<long>();
-
-            private readonly long refresh, latchLead, gpuTime, drawTime;
+            public readonly FramePacer Pacer;
 
             /// <summary>
-            /// The chance of each frame to slip a refresh however early it was ready (like a driver hitch).
+            /// The chance of each vblank to show nothing new, however early the frames were ready (like a driver hitch).
             /// </summary>
             public double SlipChance;
+
+            /// <summary>
+            /// Up to how much longer than <c>gpuTime</c> each frame takes on the GPU (evenly spread).
+            /// </summary>
+            public long GpuJitter;
+
+            /// <summary>
+            /// Added to the CPU time of every frame, for example to simulate loading.
+            /// </summary>
+            public long ExtraDrawTime;
+
+            /// <summary>
+            /// Shown frames whose age differs from the one before by more than 0.5 ms.
+            /// </summary>
+            public int AgeSteps;
+
+            public PacerStatistics Total;
+
+            private readonly long refresh, latchLead, gpuTime, drawTime;
+            private readonly bool readyReported;
             private readonly Random random = new Random(1);
+
             /// <summary>
             /// The frame each coming vblank will show. A newer frame ready for the same vblank replaces the older one.
             /// </summary>
             private readonly SortedList<long, ulong> pending = new SortedList<long, ulong>();
 
-            private long now;
+            private readonly List<(long At, ulong Frame)> readyReports = new List<(long, ulong)>();
+            private readonly Dictionary<ulong, long> starts = new Dictionary<ulong, long>();
+            private readonly Queue<long> gpuQueue = new Queue<long>();
 
-            public Simulation(double hz, long latchLead, long gpuTime, long drawTime)
+            private long now;
+            private long gpuFree;
+            private long lastAge = -1;
+
+            public Simulation(double hz, long latchLead, long gpuTime, long drawTime, bool readyReported = true, int framesPerRefresh = 2)
             {
                 refresh = (long)(second / hz);
                 this.latchLead = latchLead;
                 this.gpuTime = gpuTime;
                 this.drawTime = drawTime;
+                this.readyReported = readyReported;
+                Pacer = new FramePacer(readyReported) { MaximumRate = hz * framesPerRefresh };
                 now = refresh / 3;
             }
 
-            public void Run(long duration, long countFrom = 0)
+            public void Run(long duration)
             {
                 long end = now + duration;
 
@@ -57,49 +82,96 @@ namespace osu.Framework.Tests.Timing
 
                     long start = Pacer.NextFrameStart(now);
                     now = Math.Max(now, start);
-                    deliver();
                     Pacer.BeginFrame(now);
+                    long frameStart = now;
 
                     // Occasional slow frames, which are the frame's own fault.
-                    now += drawTime + (random.Next(1000) == 0 ? 2 * ms : random.Next(200_000));
+                    now += drawTime + ExtraDrawTime + (random.Next(1000) == 0 ? 2 * ms : random.Next(200_000));
 
                     ulong frame = Pacer.BeforeSwap();
-                    Pacer.AfterSwap(frame, now);
 
-                    long ready = now + gpuTime;
+                    // Like a driver with two frames in flight: the swap waits until the GPU finished the frame before the previous one.
+                    if (gpuQueue.Count == 2)
+                        now = Math.Max(now, gpuQueue.Dequeue());
+
+                    Pacer.AfterSwap(frame, now);
+                    starts[frame] = frameStart;
+
+                    long ready = Math.Max(now, gpuFree) + gpuTime + (GpuJitter > 0 ? (long)(random.NextDouble() * GpuJitter) : 0);
+                    gpuFree = ready;
+                    gpuQueue.Enqueue(ready);
+
+                    if (readyReported)
+                        readyReports.Add((ready, frame));
+
                     long vblank = (ready + latchLead + refresh - 1) / refresh * refresh;
-                    if (random.NextDouble() < SlipChance)
-                        vblank += refresh;
 
                     if (pending.TryGetValue(vblank, out ulong replaced))
-                        Pacer.Discarded(replaced);
+                        discard(replaced);
                     pending[vblank] = frame;
-
-                    if (now >= countFrom)
-                    {
-                        Frames++;
-                        Leads.Add(Pacer.Lead);
-                    }
                 }
 
                 deliver();
+                collect();
             }
 
-            private int missedBefore;
+            private void discard(ulong frame)
+            {
+                Pacer.Discarded(frame);
+                starts.Remove(frame);
+            }
 
             private void deliver()
             {
+                for (int i = 0; i < readyReports.Count; i++)
+                {
+                    if (readyReports[i].At > now)
+                        continue;
+
+                    Pacer.FrameReady(readyReports[i].Frame, readyReports[i].At);
+                    readyReports.RemoveAt(i--);
+                }
+
                 while (pending.Count > 0 && pending.Keys[0] <= now)
                 {
-                    long presented = pending.Keys[0];
+                    long vblank = pending.Keys[0];
                     ulong frame = pending.Values[0];
                     pending.RemoveAt(0);
 
-                    missedBefore = Pacer.Statistics.Missed;
-                    Pacer.Presented(frame, presented, refresh, true);
-                    if (Pacer.Statistics.Missed > missedBefore)
-                        Missed++;
+                    if (random.NextDouble() < SlipChance)
+                    {
+                        // Nothing new at this vblank; the frame is shown at the next one unless a newer frame is ready for it.
+                        if (pending.ContainsKey(vblank + refresh))
+                            discard(frame);
+                        else
+                            pending[vblank + refresh] = frame;
+                        continue;
+                    }
+
+                    long age = vblank - starts[frame];
+                    if (lastAge >= 0 && Math.Abs(age - lastAge) > ms / 2)
+                        AgeSteps++;
+                    lastAge = age;
+                    starts.Remove(frame);
+
+                    Pacer.Presented(frame, vblank, refresh, true);
                 }
+
+                collect();
+            }
+
+            private void collect()
+            {
+                var s = Pacer.Statistics;
+                Pacer.Statistics = default;
+
+                Total.Shown += s.Shown;
+                Total.PrimaryMade += s.PrimaryMade;
+                Total.PrimaryMissed += s.PrimaryMissed;
+                Total.CountedMisses += s.CountedMisses;
+                Total.LateFrames += s.LateFrames;
+                Total.Repeats += s.Repeats;
+                Total.Discarded += s.Discarded;
             }
         }
 
@@ -108,75 +180,151 @@ namespace osu.Framework.Tests.Timing
         [TestCase(144)]
         public void TestConvergesForLateCompositor(double hz)
         {
-            // Needs about 1.2 + 0.8 = 2 ms between the swap and the vblank.
+            // Takes frames 1.2 ms before the vblank.
             var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
-            sim.Run(5 * second);
-            Assert.That(sim.Missed, Is.LessThan(30), "misses while learning");
+            sim.Run(30 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
 
-            sim.Run(55 * second);
+            var before = sim.Total;
+            sim.Run(5 * 60 * second);
 
-            // About the 2 ms which frames need between their swap and the vblank, less the margin in the planned draw time.
-            Assert.That(sim.Pacer.Floor, Is.InRange(1600_000, 2400_000), "floor");
+            Assert.That(sim.Pacer.Lead, Is.InRange(1200_000, 2000_000), "lead");
+            Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(60), "misses which raised the lead");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero, "a backup is shown when a primary misses");
+        }
 
-            int missedBefore = sim.Missed;
-            sim.Run(60 * second);
+        [Test]
+        public void TestVaryingGpuTime()
+        {
+            // The GPU takes 0.8-2.3 ms per frame. The draw time covers that, and the lead only the compositor's 1.2 ms.
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000) { GpuJitter = 1500_000 };
+            sim.Run(30 * second);
 
-            Assert.That(sim.Missed - missedBefore, Is.LessThan(sim.Frames / 200), "misses after settling");
+            var before = sim.Total;
+            sim.Run(5 * 60 * second);
+
+            Assert.That(sim.Pacer.Lead, Is.InRange(1200_000, 2000_000), "lead");
+            Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(60), "misses which raised the lead");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero);
+        }
+
+        [Test]
+        public void TestWithoutReadyTimesTheLeadCoversTheGpu()
+        {
+            // Frames count as ready when their swap returned, so the lead learns the GPU's 0.8 ms as well.
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000, readyReported: false);
+            sim.Run(2 * 60 * second);
+            Assert.That(sim.Pacer.Lead, Is.InRange(2000_000, 3000_000), "lead");
         }
 
         [Test]
         public void TestConvergesForCompositorWhichCompositesRightAfterVBlank()
         {
-            // Latches 0.3 ms after the previous vblank, so frames need more than a refresh.
+            // Takes frames 0.3 ms after the previous vblank.
             const double hz = 180;
             long refresh = (long)(second / hz);
             var sim = new Simulation(hz, refresh - 300_000, 800_000, 500_000);
             sim.Run(30 * second);
 
-            Assert.That(sim.Pacer.Floor, Is.InRange(refresh + 300_000, refresh + 900_000), "floor");
+            var before = sim.Total;
+            sim.Run(2 * 60 * second);
 
-            int missedBefore = sim.Missed;
-            sim.Run(60 * second);
-            Assert.That(sim.Missed - missedBefore, Is.LessThan(100), "misses after settling");
+            Assert.That(sim.Pacer.Lead, Is.InRange(refresh - 500_000, refresh), "lead");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero);
         }
 
         [Test]
         public void TestSlipsWhichDoNotDependOnTheLeadDoNotRaiseIt()
         {
-            // About one slip per minute at 180 Hz, as the GPU fence caused under patched niri.
+            // About one slip per minute at 180 Hz, as seen with patched niri.
             var sim = new Simulation(180, 1200_000, 800_000, 500_000) { SlipChance = 1.0 / 10800 };
             sim.Run(20 * 60 * second);
 
-            Assert.That(sim.Pacer.Floor, Is.InRange(1900_000, 2400_000), "floor");
+            Assert.That(sim.Pacer.Lead, Is.InRange(1200_000, 2000_000), "lead");
         }
 
         [Test]
-        public void TestOutlierMissDoesNotKeepTheFloorHigh()
+        public void TestLoadingHitchDoesNotRaiseTheLead()
         {
-            var floor = new PacerFloor();
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000);
+            sim.Run(60 * second);
+            long leadBefore = sim.Pacer.Lead;
 
-            // A loading hitch at startup, before any frame made its vblank: frames miss although swapped long before their vblank.
-            floor.OnMiss(1 * second, 10 * ms);
-            Assert.That(floor.Value, Is.EqualTo(10100_000));
+            sim.ExtraDrawTime = 50 * ms;
+            sim.Run(1 * second);
+            sim.ExtraDrawTime = 0;
 
-            // Down by 0.1 ms every 2 s while nothing misses.
-            for (long t = 1 * second; t <= 61 * second; t += 10 * ms)
-                floor.OnHit(t, 11 * ms);
-            Assert.That(floor.Value, Is.InRange(7000_000, 7200_000));
+            Assert.That(sim.Pacer.Lead, Is.LessThanOrEqualTo(leadBefore + 250_000), "lead");
+
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.DrawTime, Is.LessThan(2500_000), "draw time back down");
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "slots back up");
+        }
+
+        [TestCase(1, 1)]
+        [TestCase(4, 4)]
+        [TestCase(8, 6)]
+        public void TestSlotsFollowTheFrameLimiterAndTheLoad(int limit, int expected)
+        {
+            // 0.8 ms on the GPU fits 6 times into 90% of a refresh at 180 Hz.
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: limit);
+            sim.Run(10 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(expected));
         }
 
         [Test]
-        public void TestDescentSlowsDownWithEachEpisodeOfMisses()
+        public void TestFramesSlowerThanARefreshAreNotPaced()
         {
-            var floor = new PacerFloor();
-            floor.OnMiss(0, 2 * ms);
-            Assert.That(floor.DescentInterval, Is.EqualTo(2 * second));
+            // 6 ms on the GPU per frame at 180 Hz: waiting for a vblank would only drop frames.
+            var sim = new Simulation(180, 1200_000, 6 * ms, 500_000);
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.Zero);
+        }
 
-            // Misses of one episode count once.
-            floor.OnMiss(1 * second, 2 * ms);
-            floor.OnMiss(20 * second, 2 * ms);
-            floor.OnMiss(21 * second, 2 * ms);
-            Assert.That(floor.DescentInterval, Is.EqualTo(4 * second));
+        [Test]
+        public void TestPrimaryNotShownAtItsVblankCountsAsMiss()
+        {
+            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+
+            ulong first = pacer.BeforeSwap();
+            pacer.AfterSwap(first, 1 * ms);
+            pacer.FrameReady(first, 2 * ms);
+            pacer.Presented(first, 5_556_000, 5_556_000, true);
+
+            pacer.BeginFrame(pacer.NextFrameStart(6 * ms));
+            ulong paced = pacer.BeforeSwap();
+            pacer.AfterSwap(paced, 7 * ms);
+            pacer.FrameReady(paced, 8 * ms);
+
+            // Replaced by a newer frame, which was shown a refresh after the primary's vblank.
+            pacer.Discarded(paced);
+            Assert.That(pacer.Statistics.PrimaryMissed, Is.Zero, "not known until a later vblank was shown");
+
+            pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
+            Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.Repeats, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void TestOutcomeWaitsForTheReadyTime()
+        {
+            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+
+            ulong first = pacer.BeforeSwap();
+            pacer.AfterSwap(first, 1 * ms);
+            pacer.FrameReady(first, 2 * ms);
+            pacer.Presented(first, 5_556_000, 5_556_000, true);
+
+            pacer.BeginFrame(pacer.NextFrameStart(6 * ms));
+            ulong paced = pacer.BeforeSwap();
+            pacer.AfterSwap(paced, 7 * ms);
+
+            // The presentation can be handled before the fence thread reported the frame.
+            pacer.Presented(paced, 11_112_000, 5_556_000, true);
+            Assert.That(pacer.Statistics.PrimaryMade, Is.Zero);
+
+            pacer.FrameReady(paced, 8 * ms);
+            Assert.That(pacer.Statistics.PrimaryMade, Is.EqualTo(1));
         }
 
         [Test]
@@ -201,6 +349,24 @@ namespace osu.Framework.Tests.Timing
             pacer.Presented(frame, 8 * ms, 0, false);
             Assert.That(pacer.Active, Is.False);
             Assert.That(pacer.NextFrameStart(9 * ms), Is.EqualTo(9 * ms));
+        }
+
+        [Test]
+        [Explicit]
+        public void Trace()
+        {
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000);
+
+            for (int i = 0; i < 20; i++)
+            {
+                var before = sim.Total;
+                int steps = sim.AgeSteps;
+                sim.Run(15 * second);
+                var t = sim.Total;
+                TestContext.Out.WriteLine($"{(i + 1) * 15,4}s slots {sim.Pacer.FramesPerRefresh} lead {sim.Pacer.Lead / 1000,5} draw {sim.Pacer.DrawTime / 1000,5} "
+                                          + $"missed {t.PrimaryMissed - before.PrimaryMissed,3} (raised {t.CountedMisses - before.CountedMisses,2}, late {t.LateFrames - before.LateFrames,2}) "
+                                          + $"repeats {t.Repeats - before.Repeats} age steps {sim.AgeSteps - steps}");
+            }
         }
     }
 }
