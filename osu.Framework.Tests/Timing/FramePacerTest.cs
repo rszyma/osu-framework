@@ -186,6 +186,7 @@ namespace osu.Framework.Tests.Timing
                 Total.Early += s.Early;
                 Total.CountedMisses += s.CountedMisses;
                 Total.LateFrames += s.LateFrames;
+                Total.Slips += s.Slips;
                 Total.Repeats += s.Repeats;
                 Total.Discarded += s.Discarded;
             }
@@ -328,6 +329,18 @@ namespace osu.Framework.Tests.Timing
 
             Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(1));
             Assert.That(pacer.Lead, Is.EqualTo(lead));
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        public void TestFrequentCompositorSlipsDoNotRaiseTheLead(int framesPerRefresh)
+        {
+            // One slip every 5 s at 180 Hz, more often than the lead aims to miss, as niri's direct scanout did.
+            var sim = new Simulation(180, 1100_000, 800_000, 500_000, framesPerRefresh: framesPerRefresh) { SlipChance = 1.0 / 900 };
+            sim.Run(5 * 60 * second);
+
+            Assert.That(sim.Pacer.Lead, Is.LessThan(1800_000), "lead");
+            Assert.That(sim.Total.Slips, Is.GreaterThan(30), "slips recognised");
         }
 
         [Test]

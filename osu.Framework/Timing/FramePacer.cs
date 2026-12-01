@@ -33,6 +33,9 @@ namespace osu.Framework.Timing
     /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
     /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped,
     /// nor do misses right after pacing (re)started, while frames from before can still be queued.
+    /// Nor do slips of the compositor: a vblank which showed nothing new, although the newest frame ready for it (the backup before
+    /// the missed primary, if any, which was ready a slot earlier) had more spare time than a primary which made its vblank within
+    /// the last second. The compositor or the driver missed that vblank, not the frame, and no lead helps against that.
     /// A frame (primary or backup) shown at an earlier vblank than planned, although it was ready about when planned,
     /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
     /// (faster than the draw time, as right after a hitch) says nothing about the lead.
@@ -77,6 +80,16 @@ namespace osu.Framework.Timing
         /// </summary>
         private const long settle_time = 500_000_000;
 
+        /// <summary>
+        /// How long the spare time of primaries which made their vblank is remembered, to recognise slips of the compositor.
+        /// </summary>
+        private const long slip_memory = 1_000_000_000;
+
+        /// <summary>
+        /// How much more spare time than a recent primary which made it a missed primary needs to count as a slip.
+        /// </summary>
+        private const long slip_margin = 100_000;
+
         private const int max_frames_per_refresh = 8;
         private const int max_frames_in_flight = 64;
         private const long load_window = 1_000_000_000;
@@ -96,6 +109,11 @@ namespace osu.Framework.Timing
         private readonly Queue<(long At, long Time)> cpuTimes = new Queue<(long, long)>(), gpuTimes = new Queue<(long, long)>();
 
         private readonly Dictionary<ulong, PacedFrame> inFlight = new Dictionary<ulong, PacedFrame>();
+
+        /// <summary>
+        /// When recent primaries made their vblank, and how long before it they were ready.
+        /// </summary>
+        private readonly Queue<(long At, long Spare)> recentHits = new Queue<(long, long)>();
 
         private long lastVblank = -1;
         private long refreshInterval;
@@ -235,6 +253,7 @@ namespace osu.Framework.Timing
                 Primary = earlierSlots == 0,
                 Lead = currentLead,
                 Settling = now - pacedSince < settle_time,
+                BackupSpacing = slots > 1 ? slot : 0,
             };
 
             return target - draw;
@@ -361,7 +380,11 @@ namespace osu.Framework.Timing
                     continue;
 
                 if (paced.Vblank < presentationTime - tolerance)
+                {
+                    // Nothing of this game was shown at its vblank (no backup either).
                     paced.Outcome = PrimaryOutcome.Missed;
+                    paced.NothingShown = true;
+                }
                 else if (paced.Vblank <= presentationTime + tolerance)
                 {
                     // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
@@ -419,6 +442,7 @@ namespace osu.Framework.Timing
                 {
                     case PrimaryOutcome.Made:
                         Statistics.PrimaryMade++;
+                        recentHits.Enqueue((paced.Vblank, paced.Vblank - paced.Ready));
                         break;
 
                     case PrimaryOutcome.Missed:
@@ -472,6 +496,12 @@ namespace osu.Framework.Timing
                 return;
             }
 
+            if (paced.NothingShown && isSlip(paced.Vblank, spare + paced.BackupSpacing))
+            {
+                Statistics.Slips++;
+                return;
+            }
+
             if (paced.Lead + lead_step / 2 <= lead || paced.Settling || spare >= refreshInterval || refreshInterval <= 0)
             {
                 // Planned before the lead was raised for an earlier miss (this lead was not tried yet), right after pacing started,
@@ -483,6 +513,23 @@ namespace osu.Framework.Timing
             lead = Math.Min(lead + lead_step, refreshInterval);
             lastCountedMiss = now;
             Statistics.CountedMisses++;
+        }
+
+        /// <summary>
+        /// Whether a primary with clearly less spare time made its vblank within <see cref="slip_memory"/> before <paramref name="vblank"/>.
+        /// </summary>
+        private bool isSlip(long vblank, long spare)
+        {
+            while (recentHits.Count > 0 && vblank - recentHits.Peek().At > slip_memory)
+                recentHits.Dequeue();
+
+            foreach (var hit in recentHits)
+            {
+                if (hit.At < vblank && hit.Spare + slip_margin <= spare)
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -658,6 +705,16 @@ namespace osu.Framework.Timing
             public long PresentedAt = -1;
             public bool WasDiscarded;
             public bool ShownEarly;
+
+            /// <summary>
+            /// Whether nothing of this game was shown at the vblank the frame was drawn for.
+            /// </summary>
+            public bool NothingShown;
+
+            /// <summary>
+            /// How much earlier the backup before this frame was planned to be ready, or 0 without backups.
+            /// </summary>
+            public long BackupSpacing;
             public PrimaryOutcome Outcome;
         }
     }
@@ -698,6 +755,11 @@ namespace osu.Framework.Timing
         /// Of <see cref="PrimaryMissed"/>, those which were ready later than planned or after their vblank.
         /// </summary>
         public int LateFrames;
+
+        /// <summary>
+        /// Of <see cref="PrimaryMissed"/>, slips of the compositor: nothing new was shown although an earlier primary with less spare time made it.
+        /// </summary>
+        public int Slips;
 
         /// <summary>
         /// Vblanks which showed no new frame.
