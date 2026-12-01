@@ -158,7 +158,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, drew in {ms(last.DrawTime)} ms"
                 : string.Empty;
 
-            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, primary made {stats.PrimaryMade} early {stats.PrimaryEarly} missed {stats.PrimaryMissed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}), repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{miss}",
+            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, primary made {stats.PrimaryMade} missed {stats.PrimaryMissed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}), shown early {stats.Early}, repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{miss}",
                 LoggingTarget.Performance);
         }
 
