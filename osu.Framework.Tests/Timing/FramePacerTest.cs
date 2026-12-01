@@ -47,9 +47,14 @@ namespace osu.Framework.Tests.Timing
             /// </summary>
             public int AgeSteps;
 
+            /// <summary>
+            /// How long before each vblank the compositor takes the newest ready frame.
+            /// </summary>
+            public long LatchLead;
+
             public PacerStatistics Total;
 
-            private readonly long refresh, latchLead, gpuTime, drawTime;
+            private readonly long refresh, gpuTime, drawTime;
             private readonly bool readyReported;
             private readonly Random random = new Random(1);
 
@@ -75,7 +80,7 @@ namespace osu.Framework.Tests.Timing
                               long initialLead = 1_000_000)
             {
                 refresh = (long)(second / hz);
-                this.latchLead = latchLead;
+                LatchLead = latchLead;
                 this.gpuTime = gpuTime;
                 this.drawTime = drawTime;
                 this.readyReported = readyReported;
@@ -115,7 +120,7 @@ namespace osu.Framework.Tests.Timing
                     if (readyReported)
                         readyReports.Add((ready, frame));
 
-                    long vblank = (ready + latchLead + refresh - 1) / refresh * refresh;
+                    long vblank = (ready + LatchLead + refresh - 1) / refresh * refresh;
                     while (taken.Contains(vblank))
                         vblank += refresh;
 
@@ -377,6 +382,72 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Pacer.Lead, Is.GreaterThanOrEqualTo(leadBefore - 500_000), "lead");
             Assert.That(sim.Pacer.DrawTime, Is.LessThan(2500_000), "draw time back down");
             Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "slots back up");
+        }
+
+        [TestCase(180)]
+        [TestCase(60)]
+        public void TestShortDeadlineJumpRaisesTheLeadOnlyBriefly(double hz)
+        {
+            // Like niri compositing for a moment when the scene changes: its deadline jumps from 1.2 ms to 5 ms before the vblank,
+            // and comes back over 2 s.
+            var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
+            sim.Run(60 * second);
+            long leadBefore = sim.Pacer.Lead;
+
+            sim.LatchLead = 5 * ms;
+            sim.Run(1 * second);
+            Assert.That(sim.Pacer.Lead, Is.GreaterThan(3 * ms), "lead follows the deadline");
+
+            sim.LatchLead = 3 * ms;
+            sim.Run(1 * second);
+            sim.LatchLead = 1800_000;
+            sim.Run(1 * second);
+            sim.LatchLead = 1200_000;
+            sim.Run(10 * second);
+
+            Assert.That(sim.Pacer.Lead, Is.LessThan(leadBefore + 500_000), "lead back down");
+        }
+
+        [TestCase(180)]
+        [TestCase(60)]
+        public void TestLeadFollowsADeadlineWhichComesBackGradually(double hz)
+        {
+            // The deadline jumps to 5 ms, then comes back to 1.2 ms by 0.25 ms per second. Misses on the way pause the return but do not end it.
+            var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
+            sim.Run(60 * second);
+            long leadBefore = sim.Pacer.Lead;
+
+            sim.LatchLead = 5 * ms;
+            sim.Run(1 * second);
+
+            var before = sim.Total;
+
+            for (int i = 1; i <= 30; i++)
+            {
+                sim.LatchLead = Math.Max(1200_000, 5 * ms - i * 250_000);
+                sim.Run(1 * second);
+            }
+
+            Assert.That(sim.Pacer.Lead, Is.LessThan(leadBefore + 500_000), "lead");
+            Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(8), "misses which raised the lead");
+        }
+
+        [TestCase(180)]
+        [TestCase(60)]
+        public void TestLastingDeadlineJumpKeepsTheLead(double hz)
+        {
+            var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
+            sim.Run(60 * second);
+
+            // Like a compositor which composites from now on instead of scanning out directly.
+            sim.LatchLead = 3500_000;
+            sim.Run(2 * second);
+
+            var before = sim.Total;
+            sim.Run(60 * second);
+
+            Assert.That(sim.Pacer.Lead, Is.InRange(3500_000, 4300_000), "lead");
+            Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(12), "misses which raised the lead");
         }
 
         [TestCase(1, 1)]
