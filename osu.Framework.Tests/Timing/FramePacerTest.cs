@@ -61,14 +61,15 @@ namespace osu.Framework.Tests.Timing
             private long gpuFree;
             private long lastAge = -1;
 
-            public Simulation(double hz, long latchLead, long gpuTime, long drawTime, bool readyReported = true, int framesPerRefresh = 2)
+            public Simulation(double hz, long latchLead, long gpuTime, long drawTime, bool readyReported = true, int framesPerRefresh = 2,
+                              long initialLead = 1_000_000)
             {
                 refresh = (long)(second / hz);
                 this.latchLead = latchLead;
                 this.gpuTime = gpuTime;
                 this.drawTime = drawTime;
                 this.readyReported = readyReported;
-                Pacer = new FramePacer(readyReported) { MaximumRate = hz * framesPerRefresh };
+                Pacer = new FramePacer(readyReported, initialLead) { MaximumRate = hz * framesPerRefresh };
                 now = refresh / 3;
             }
 
@@ -113,6 +114,15 @@ namespace osu.Framework.Tests.Timing
 
                 deliver();
                 collect();
+            }
+
+            /// <summary>
+            /// Draws nothing for <paramref name="duration"/>, like an unfocused window.
+            /// </summary>
+            public void Pause(long duration)
+            {
+                now += duration;
+                deliver();
             }
 
             private void discard(ulong frame)
@@ -168,7 +178,7 @@ namespace osu.Framework.Tests.Timing
                 Total.Shown += s.Shown;
                 Total.PrimaryMade += s.PrimaryMade;
                 Total.PrimaryMissed += s.PrimaryMissed;
-                Total.PrimaryEarly += s.PrimaryEarly;
+                Total.Early += s.Early;
                 Total.CountedMisses += s.CountedMisses;
                 Total.LateFrames += s.LateFrames;
                 Total.Repeats += s.Repeats;
@@ -257,8 +267,39 @@ namespace osu.Framework.Tests.Timing
             sim.Run(2 * 60 * second);
 
             Assert.That(sim.Pacer.Lead, Is.LessThan(2500_000), "lead");
-            Assert.That(sim.Total.PrimaryEarly - before.PrimaryEarly, Is.Zero, "frames a refresh early");
+            Assert.That(sim.Total.Early - before.Early, Is.Zero, "frames a refresh early");
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(120), "repeats (only from frames slower than planned)");
+        }
+
+        [Test]
+        public void TestTooLongLeadComesDown()
+        {
+            // With a lead of nearly a refresh, the next refresh's first frame is ready before this one's deadline and replaces its last frame.
+            var sim = new Simulation(180, 1100_000, 800_000, 500_000, initialLead: 5 * ms);
+            sim.Run(1 * second);
+
+            // Down quickly while frames land a refresh early (above 3.9 ms here), then slowly.
+            Assert.That(sim.Total.Early, Is.GreaterThan(0));
+            Assert.That(sim.Pacer.Lead, Is.LessThan(3900_000));
+
+            sim.Run(90 * second);
+            Assert.That(sim.Pacer.Lead, Is.LessThan(1800_000));
+        }
+
+        [Test]
+        public void TestStartsFromOneFramePerRefreshAfterAPause()
+        {
+            var sim = new Simulation(180, 1100_000, 1600_000, 150_000, framesPerRefresh: 5);
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "1.6 ms on the GPU");
+
+            // A pause, after which nothing was measured for a while.
+            sim.Pause(10 * second);
+            sim.Run(150 * ms);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.LessThanOrEqualTo(2));
+
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
         }
 
         [Test]
@@ -304,10 +345,10 @@ namespace osu.Framework.Tests.Timing
 
         [TestCase(1, 1)]
         [TestCase(4, 4)]
-        [TestCase(8, 6)]
+        [TestCase(8, 5)]
         public void TestSlotsFollowTheFrameLimiterAndTheLoad(int limit, int expected)
         {
-            // 0.8 ms on the GPU fits 6 times into 90% of a refresh at 180 Hz.
+            // 0.8 ms on the GPU fits 5 times into 80% of a refresh at 180 Hz, which is needed to add a frame per refresh.
             var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: limit);
             sim.Run(10 * second);
             Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(expected));
@@ -366,7 +407,7 @@ namespace osu.Framework.Tests.Timing
             pacer.Presented(paced, 5_556_000, 5_556_000, true);
             pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
 
-            Assert.That(pacer.Statistics.PrimaryEarly, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.Early, Is.EqualTo(1));
             Assert.That(pacer.Statistics.PrimaryMissed, Is.Zero);
             Assert.That(pacer.Lead, Is.LessThan(lead));
         }

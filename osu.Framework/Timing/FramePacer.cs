@@ -31,7 +31,7 @@ namespace osu.Framework.Timing
     /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
     /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped,
     /// nor do misses right after pacing (re)started, while frames from before can still be queued.
-    /// A primary shown at an earlier vblank than planned was ready so early that the compositor took it a refresh before:
+    /// A frame (primary or backup) shown at an earlier vblank than planned was ready so early that the compositor took it a refresh before:
     /// the lead is too long, so it comes down by <see cref="lead_step"/>.
     ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
@@ -118,9 +118,11 @@ namespace osu.Framework.Timing
         private PacedFrame? planned;
 
         /// <param name="readyTimesReported">Whether <see cref="FrameReady"/> reports when the GPU finished each frame.</param>
-        public FramePacer(bool readyTimesReported = false)
+        /// <param name="initialLead">The lead before any was learned.</param>
+        public FramePacer(bool readyTimesReported = false, long initialLead = FramePacer.initial_lead)
         {
             this.readyTimesReported = readyTimesReported;
+            lead = initialLead;
         }
 
         /// <summary>
@@ -133,7 +135,7 @@ namespace osu.Framework.Timing
         /// <summary>
         /// How many frames are paced per refresh, or 0 when frames are not paced because not even one per refresh keeps up.
         /// </summary>
-        public int FramesPerRefresh { get; private set; } = max_frames_per_refresh;
+        public int FramesPerRefresh { get; private set; } = 1;
 
         /// <summary>
         /// How long before its vblank the primary frame should be ready.
@@ -325,8 +327,13 @@ namespace osu.Framework.Timing
             {
                 shown.PresentedAt = presentationTime;
 
-                if (shown.Primary && shown.Outcome == PrimaryOutcome.Unknown && shown.Vblank > presentationTime + refresh / 2)
-                    shown.Outcome = PrimaryOutcome.Early;
+                if (shown.Target >= 0 && shown.Vblank > presentationTime + refresh / 2)
+                {
+                    onEarly(shown);
+
+                    if (shown.Primary)
+                        shown.Outcome = PrimaryOutcome.Early;
+                }
 
                 if (shown.Start >= 0)
                     Statistics.RecordShownAge(presentationTime - shown.Start, ref lastShownAge);
@@ -408,11 +415,7 @@ namespace osu.Framework.Timing
                         break;
 
                     case PrimaryOutcome.Early:
-                        Statistics.PrimaryEarly++;
-
-                        // Unless already lowered since this frame was planned.
-                        if (paced.Lead - lead_step / 2 < lead)
-                            lead = Math.Max(0, lead - lead_step);
+                        // Already handled when it was shown.
                         break;
                 }
 
@@ -426,6 +429,18 @@ namespace osu.Framework.Timing
 
             if (paced.Target < 0)
                 Statistics.Unpaced++;
+        }
+
+        /// <summary>
+        /// A frame was shown at an earlier vblank than planned.
+        /// </summary>
+        private void onEarly(PacedFrame paced)
+        {
+            Statistics.Early++;
+
+            // Unless already lowered since this frame was planned.
+            if (paced.Lead - lead_step / 2 < lead)
+                lead = Math.Max(0, lead - lead_step);
         }
 
         private void onPrimaryMissed(PacedFrame paced)
@@ -520,8 +535,9 @@ namespace osu.Framework.Timing
 
             if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
             {
+                // Nothing measured recently (at the start, or after a pause): start from one frame per refresh, and add more as they fit.
                 CpuCost = GpuCost = 0;
-                FramesPerRefresh = limit;
+                FramesPerRefresh = 1;
                 return;
             }
 
@@ -642,9 +658,9 @@ namespace osu.Framework.Timing
         public int PrimaryMissed;
 
         /// <summary>
-        /// Primary frames shown at an earlier vblank than planned (the lead was too long).
+        /// Frames shown at an earlier vblank than planned (the lead was too long).
         /// </summary>
-        public int PrimaryEarly;
+        public int Early;
 
         /// <summary>
         /// Of <see cref="PrimaryMissed"/>, those which raised the lead.
