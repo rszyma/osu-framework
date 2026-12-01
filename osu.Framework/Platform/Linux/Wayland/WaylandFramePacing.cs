@@ -76,7 +76,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         }
 
         /// <summary>
-        /// Call after the buffer swap, once the GPU finished the frame.
+        /// Call right after the buffer swap.
         /// </summary>
         public void AfterSwap()
         {
@@ -123,7 +123,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             static string ms(long ns) => $"{ns / 1_000_000.0:0.00}";
 
             string age = stats.AgeCount > 0
-                ? $"ready to screen min {ms(stats.AgeMin)} avg {ms(stats.AgeSum / stats.AgeCount)} max {ms(stats.AgeMax)} largest change {ms(stats.LargestAgeChange)} ms"
+                ? $"swap to screen min {ms(stats.AgeMin)} avg {ms(stats.AgeSum / stats.AgeCount)} max {ms(stats.AgeMax)} largest change {ms(stats.LargestAgeChange)} ms"
                 : "no paced frames";
 
             string state = pacer.Active
@@ -131,7 +131,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 : "not pacing (no vblank timing)";
 
             string miss = stats.LastMiss is PacerMiss last
-                ? $" | last miss: {ms(last.Late)} ms late, ready {ms(last.Spare)} ms before its vblank, drew in {ms(last.DrawTime)} ms"
+                ? $" | last miss: {ms(last.Late)} ms late, swapped {ms(last.Spare)} ms before its vblank, drew in {ms(last.DrawTime)} ms"
                 : string.Empty;
 
             Logger.Log($"Frame pacing: {state} | presented {stats.Presented} missed {stats.Missed} (not from the lead {stats.Slipped}) discarded {stats.Discarded} unpaced {stats.Unpaced} | {age}{miss}",

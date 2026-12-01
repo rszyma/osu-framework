@@ -15,8 +15,7 @@ namespace osu.Framework.Timing
     /// which was drawn anywhere up to one draw frame earlier. In fast movement that changing age shows as uneven steps.
     /// With pacing, there is one frame per refresh, drawn at the same time before each vblank, so every shown frame has the same age.
     ///
-    /// Each frame is measured from its start until the GPU finished it (the draw time), and the slowest of the recent ones is planned for.
-    /// The time a finished frame needs before the vblank (the lead) depends on the compositor, so it is learned
+    /// The time a frame needs between its swap and the vblank (the lead) depends on the GPU and the compositor, so it is learned
     /// from presentation feedback: whether each frame reached the vblank it was drawn for.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
     /// </remarks>
@@ -60,7 +59,7 @@ namespace osu.Framework.Timing
         public long RefreshInterval => refreshInterval;
 
         /// <summary>
-        /// How long before the targeted vblank frames should be finished.
+        /// How long before the targeted vblank frames are swapped.
         /// </summary>
         public long Lead => Math.Clamp(floor.Value + missExtra, 0, 2 * refreshInterval);
 
@@ -68,7 +67,7 @@ namespace osu.Framework.Timing
         public long MissExtra => missExtra;
 
         /// <summary>
-        /// The slowest of the recent draw times (from the start of a frame until the GPU finished it).
+        /// The slowest of the recent draw times (from the start of a frame until its swap returned).
         /// </summary>
         public long DrawTime => drawTimes.Count > 0 ? drawTimes.Max() : initial_draw_time;
 
@@ -112,7 +111,7 @@ namespace osu.Framework.Timing
         public ulong BeforeSwap() => nextFrame++;
 
         /// <summary>
-        /// <paramref name="frame"/> was swapped, and the GPU finished it at <paramref name="now"/>.
+        /// The swap of <paramref name="frame"/> returned at <paramref name="now"/>.
         /// </summary>
         public void AfterSwap(ulong frame, long now)
         {
@@ -165,8 +164,8 @@ namespace osu.Framework.Timing
             }
 
             long late = presentationTime - paced.Target;
-            long spare = paced.Target - paced.Ready;
-            Statistics.RecordAge(presentationTime - paced.Ready);
+            long spare = paced.Target - paced.Swapped;
+            Statistics.RecordAge(presentationTime - paced.Swapped);
 
             if (late > refresh / 2)
             {
@@ -208,7 +207,7 @@ namespace osu.Framework.Timing
 
         private static long divideRoundingUp(long value, long divisor) => value <= 0 ? -(-value / divisor) : (value + divisor - 1) / divisor;
 
-        private readonly record struct PacedFrame(long Target, long Ready);
+        private readonly record struct PacedFrame(long Target, long Swapped);
     }
 
     internal readonly record struct PacerMiss(long Late, long Spare, long DrawTime);
@@ -227,7 +226,7 @@ namespace osu.Framework.Timing
         public PacerMiss? LastMiss;
 
         /// <summary>
-        /// Time from the GPU finishing a frame to the frame on screen.
+        /// Time from the swap to the frame on screen.
         /// </summary>
         public long AgeMin, AgeMax, AgeSum;
 
@@ -252,7 +251,7 @@ namespace osu.Framework.Timing
     /// The lower bound of the lead, learned from the frames which missed their vblank.
     /// </summary>
     /// <remarks>
-    /// A frame finished <c>spare</c> time before its vblank which missed it shows that frames need more than <c>spare</c>.
+    /// A frame swapped with <c>spare</c> time before its vblank and missed it shows that frames need more than <c>spare</c>.
     /// The floor is just above the largest such spare time of the last <see cref="memory"/>.
     /// A miss is not counted when a frame with clearly less spare time made its vblank in that time:
     /// such a miss does not come from too short a lead (for example a hitch in the driver), and raising the lead would not prevent it.
@@ -314,7 +313,7 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
-        /// Records a miss of a frame which was finished <paramref name="spare"/> before its vblank.
+        /// Records a miss of a frame which was swapped <paramref name="spare"/> before its vblank.
         /// Returns whether it counts (otherwise frames with less spare time made their vblank recently).
         /// </summary>
         public bool OnMiss(long now, long spare)
