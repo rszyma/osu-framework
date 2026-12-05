@@ -501,13 +501,13 @@ namespace osu.Framework.Platform
         private bool didRenderFrame;
 
         /// <summary>
-        /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=1 to turn it on.
+        /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
         /// </summary>
         /// <remarks>
         /// Only on Wayland with OpenGL, where the compositor reports when each frame reached the screen.
         /// See <see cref="FramePacer"/>.
         /// </remarks>
-        private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") == "1";
+        private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") != "0";
 
         private WaylandFramePacing framePacing;
         private bool framePacingCreated;
