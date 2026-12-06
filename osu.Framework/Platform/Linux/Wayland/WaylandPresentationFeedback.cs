@@ -172,7 +172,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                         string? name = Marshal.PtrToStringUTF8((IntPtr)args[1]);
 
                         if (name == "wp_presentation" && self.presentation == IntPtr.Zero)
-                            self.bindPresentation((uint)args[0], Math.Min((uint)args[2], 1u));
+                            self.bindPresentation((uint)args[0], Math.Min((uint)args[2], 2u));
                         break;
 
                     // global_remove(name)
@@ -318,8 +318,8 @@ namespace osu.Framework.Platform.Linux.Wayland
                 IntPtr presentationEvents = messages(("clock_id", "u", nullTypes));
                 IntPtr feedbackEvents = messages(("sync_output", "o", outputTypes), ("presented", "uuuuuuu", nullTypes), ("discarded", "", nullTypes));
 
-                writeInterface(Presentation, PresentationName, 1, 2, presentationMethods, 1, presentationEvents);
-                writeInterface(Feedback, Marshal.StringToHGlobalAnsi("wp_presentation_feedback"), 1, 0, IntPtr.Zero, 3, feedbackEvents);
+                writeInterface(Presentation, PresentationName, 2, 2, presentationMethods, 1, presentationEvents);
+                writeInterface(Feedback, Marshal.StringToHGlobalAnsi("wp_presentation_feedback"), 2, 0, IntPtr.Zero, 3, feedbackEvents);
             }
 
             // struct wl_interface { const char *name; int version; int method_count; const struct wl_message *methods; int event_count; const struct wl_message *events; }
