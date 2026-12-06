@@ -101,6 +101,14 @@ namespace osu.Framework.Timing
         private const long late_tolerance = lead_step;
 
         /// <summary>
+        /// A primary shown later than its vblank by more than this, but by less than half a refresh, was waited for by a display with
+        /// a variable refresh rate (VRR): with a fixed refresh, frames are shown at a vblank or a whole refresh later.
+        /// Such a frame counts as a miss, as otherwise a late frame never misses, the lead keeps coming down,
+        /// and frames keep delaying the vblanks, which lowers the refresh rate.
+        /// </summary>
+        private const long stretch_tolerance = 250_000;
+
+        /// <summary>
         /// How long after pacing (re)started misses do not raise the lead.
         /// </summary>
         private const long settle_time = 500_000_000;
@@ -430,6 +438,12 @@ namespace osu.Framework.Timing
                     // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
                     paced.Outcome = number == frame ? PrimaryOutcome.Made : number > frame ? PrimaryOutcome.Missed : PrimaryOutcome.NoInformation;
 
+                    if (number == frame && presentationTime > paced.Vblank + stretch_tolerance)
+                    {
+                        paced.Outcome = PrimaryOutcome.Missed;
+                        paced.Stretched = true;
+                    }
+
                     if (number > frame && shown != null && shown.Target >= 0 && shown.Vblank < presentationTime - tolerance)
                         paced.CompositorBehind = true;
                 }
@@ -539,7 +553,10 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            if (paced.CompositorBehind || (paced.NothingShown && isSlip(paced.Vblank, spare + paced.BackupSpacing)))
+            if (paced.Stretched)
+                Statistics.Stretched++;
+
+            if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare + paced.BackupSpacing)))
             {
                 Statistics.Slips++;
                 return;
@@ -789,6 +806,11 @@ namespace osu.Framework.Timing
             public bool CompositorBehind;
 
             /// <summary>
+            /// Whether the frame was shown at the vblank it was drawn for, but that vblank waited for it (VRR).
+            /// </summary>
+            public bool Stretched;
+
+            /// <summary>
             /// How much earlier the backup before this frame was planned to be ready, or 0 without backups.
             /// </summary>
             public long BackupSpacing;
@@ -837,6 +859,11 @@ namespace osu.Framework.Timing
         /// Of <see cref="PrimaryMissed"/>, slips of the compositor: nothing new was shown although an earlier primary with less spare time made it.
         /// </summary>
         public int Slips;
+
+        /// <summary>
+        /// Of <see cref="PrimaryMissed"/>, those shown at their vblank, which a display with VRR delayed for them.
+        /// </summary>
+        public int Stretched;
 
         /// <summary>
         /// Vblanks which showed no new frame.
