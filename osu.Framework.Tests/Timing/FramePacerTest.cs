@@ -462,6 +462,15 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
+        public void TestSlotCapBelowTheFrameLimiter()
+        {
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: 8);
+            sim.Pacer.MaximumFramesPerRefresh = 1;
+            sim.Run(10 * second);
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+        }
+
+        [Test]
         public void TestHeavierSceneRemovesSlotsQuickly()
         {
             // A light loading screen, then a song select which takes 4.2 ms per frame on the GPU.

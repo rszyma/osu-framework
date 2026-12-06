@@ -151,6 +151,7 @@ namespace osu.Framework.Timing
         private long lastVblank = -1;
         private long refreshInterval;
         private double maximumRate = double.MaxValue;
+        private int maximumFramesPerRefresh = max_frames_per_refresh;
 
         private long lead = initial_lead;
         private long leadUpdated = -1;
@@ -248,6 +249,17 @@ namespace osu.Framework.Timing
         public double MaximumRate
         {
             set => maximumRate = value > 0 ? value : double.MaxValue;
+        }
+
+        /// <summary>
+        /// At most this many frames per refresh, below what the frame limiter allows. 0 or less means no cap.
+        /// </summary>
+        /// <remarks>
+        /// With VRR, a late primary without a backup delays its vblank by how late it is, which can cost less than a backup a slot older.
+        /// </remarks>
+        public int MaximumFramesPerRefresh
+        {
+            set => maximumFramesPerRefresh = value > 0 ? Math.Min(value, max_frames_per_refresh) : max_frames_per_refresh;
         }
 
         /// <summary>
@@ -677,8 +689,8 @@ namespace osu.Framework.Timing
             lastLoadUpdate = now;
 
             int limit = maximumRate >= double.MaxValue
-                ? max_frames_per_refresh
-                : (int)Math.Clamp(Math.Floor(maximumRate * refreshInterval / 1e9 + 1e-6), 1, max_frames_per_refresh);
+                ? maximumFramesPerRefresh
+                : (int)Math.Clamp(Math.Floor(maximumRate * refreshInterval / 1e9 + 1e-6), 1, maximumFramesPerRefresh);
 
             trim(cpuTimes, now);
             trim(gpuTimes, now);
