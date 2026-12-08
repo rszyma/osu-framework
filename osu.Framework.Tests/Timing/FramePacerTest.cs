@@ -547,25 +547,28 @@ namespace osu.Framework.Tests.Timing
             Assert.That(pacer.Lead, Is.LessThan(lead));
         }
 
-        [TestCase(400_000, 1)]
-        [TestCase(100_000, 0)]
-        public void TestPrimaryWhichDelaysItsVblankCountsAsMiss(long late, int expected)
+        // The tolerance is 3% of the refresh, and at least 0.25 ms.
+        [TestCase(5_556_000, 400_000, 1)]
+        [TestCase(5_556_000, 100_000, 0)]
+        [TestCase(16_668_000, 600_000, 1)]
+        [TestCase(16_668_000, 400_000, 0)]
+        public void TestPrimaryWhichDelaysItsVblankCountsAsMiss(long refresh, long late, int expected)
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = (int)(1_000_000_000 / refresh) };
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
             pacer.FrameReady(first, 2 * ms);
-            pacer.Presented(first, 5_556_000, 5_556_000, true);
+            pacer.Presented(first, refresh, refresh, true);
 
-            long start = pacer.NextFrameStart(6 * ms);
+            long start = pacer.NextFrameStart(refresh + 1 * ms);
             pacer.BeginFrame(start);
             ulong paced = pacer.BeforeSwap();
             pacer.AfterSwap(paced, start + 100_000);
             pacer.FrameReady(paced, start + pacer.DrawTime);
 
             // With VRR, the display waited for the frame instead of showing the previous one again.
-            pacer.Presented(paced, 11_112_000 + late, 5_556_000, true);
+            pacer.Presented(paced, 2 * refresh + late, refresh, true);
 
             Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(expected));
             Assert.That(pacer.Statistics.Stretched, Is.EqualTo(expected));

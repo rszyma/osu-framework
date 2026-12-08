@@ -101,12 +101,9 @@ namespace osu.Framework.Timing
         private const long late_tolerance = lead_step;
 
         /// <summary>
-        /// A primary shown later than its vblank by more than this, but by less than half a refresh, was waited for by a display with
-        /// a variable refresh rate (VRR): with a fixed refresh, frames are shown at a vblank or a whole refresh later.
-        /// Such a frame counts as a miss, as otherwise a late frame never misses, the lead keeps coming down,
-        /// and frames keep delaying the vblanks, which lowers the refresh rate.
+        /// The lower bound of <see cref="stretchTolerance"/>: the noise of vblank timestamps.
         /// </summary>
-        private const long stretch_tolerance = 250_000;
+        private const long min_stretch_tolerance = 250_000;
 
         /// <summary>
         /// How long after pacing (re)started misses do not raise the lead.
@@ -450,7 +447,7 @@ namespace osu.Framework.Timing
                     // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
                     paced.Outcome = number == frame ? PrimaryOutcome.Made : number > frame ? PrimaryOutcome.Missed : PrimaryOutcome.NoInformation;
 
-                    if (number == frame && presentationTime > paced.Vblank + stretch_tolerance)
+                    if (number == frame && presentationTime > paced.Vblank + stretchTolerance(refresh))
                     {
                         paced.Outcome = PrimaryOutcome.Missed;
                         paced.Stretched = true;
@@ -680,6 +677,15 @@ namespace osu.Framework.Timing
             if (refreshInterval > 0)
                 drawTime = Math.Min(drawTime, refreshInterval);
         }
+
+        /// <summary>
+        /// A primary shown later than its vblank by more than this, but by less than half a refresh, was waited for by a display with
+        /// a variable refresh rate (VRR): with a fixed refresh, frames are shown at a vblank or a whole refresh later.
+        /// Such a frame counts as a miss, as otherwise a late frame never misses, the lead keeps coming down,
+        /// and frames keep delaying the vblanks, which lowers the refresh rate.
+        /// It scales with the refresh, as a longer refresh is seen relative to the others.
+        /// </summary>
+        private static long stretchTolerance(long refresh) => Math.Max(min_stretch_tolerance, refresh * 3 / 100);
 
         private void updateFramesPerRefresh(long now)
         {
