@@ -93,7 +93,10 @@ namespace osu.Framework.Platform.Linux.Native
                     return false;
 
                 attr.Size = (uint)sizeof(SchedAttr);
-                attr.Flags = inheritable ? 0 : sched_flag_reset_on_fork;
+
+                // Reset-on-fork also resets a negative nice value (for example from gamemode) to 0 in the threads created later.
+                // Those threads keep the nice value instead, and inherit the slice.
+                attr.Flags = inheritable || attr.Nice < 0 ? 0 : sched_flag_reset_on_fork;
                 attr.Runtime = (ulong)slice.TotalNanoseconds;
 
                 return syscall(setattr, 0, (nint)(&attr), 0, 0) == 0;
