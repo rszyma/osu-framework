@@ -33,6 +33,11 @@ namespace osu.Framework.Tests.Timing
             public long GpuJitter;
 
             /// <summary>
+            /// Up to how much later than asked the draw thread wakes up for each frame (evenly spread), as on a CPU in a deep idle state.
+            /// </summary>
+            public long WakeJitter;
+
+            /// <summary>
             /// Added to the CPU time of every frame, for example to simulate loading.
             /// </summary>
             public long ExtraDrawTime;
@@ -102,6 +107,8 @@ namespace osu.Framework.Tests.Timing
                     deliver();
 
                     long start = Pacer.NextFrameStart(now);
+                    if (start > now && WakeJitter > 0)
+                        start += (long)(random.NextDouble() * WakeJitter);
                     now = Math.Max(now, start);
                     Pacer.BeginFrame(now);
                     long frameStart = now;
@@ -234,6 +241,23 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Pacer.Lead, Is.InRange(1200_000, 2000_000), "lead");
             Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(60), "misses which raised the lead");
             Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero, "a backup is shown when a primary misses");
+        }
+
+        [TestCase(60)]
+        [TestCase(180)]
+        public void TestLateWakeUpsAreCovered(double hz)
+        {
+            // The draw thread wakes up to 0.7 ms late. The draw time counts from the planned start, so it covers that,
+            // and frames are not late although the lead stays at the deadline.
+            var sim = new Simulation(hz, 2 * ms, 800_000, 500_000, framesPerRefresh: 1) { WakeJitter = 700_000, ReportDeadline = true };
+            sim.Run(30 * second);
+
+            var before = sim.Total;
+            sim.Run(5 * 60 * second);
+
+            // The simulation makes 1 in 1000 frames 2 ms slower, which are late anyway. Measured from the actual start, 41% were late.
+            long frames = (long)(hz * 5 * 60);
+            Assert.That(sim.Total.LateFrames - before.LateFrames, Is.LessThanOrEqualTo(frames / 400), "late frames");
         }
 
         [Test]

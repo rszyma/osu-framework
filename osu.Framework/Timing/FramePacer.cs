@@ -23,7 +23,8 @@ namespace osu.Framework.Timing
     /// they fit into 80%. One frame per refresh stays paced as long as frames fit into a refresh at all, as that is still
     /// steadier than unpaced frames; only when they do not are frames not paced.
     ///
-    /// A frame is planned to take <see cref="DrawTime"/>, from its start until the GPU finished it: a peak follower of the recent frames,
+    /// A frame is planned to take <see cref="DrawTime"/>, from when it was planned to start until the GPU finished it, so that it also covers
+    /// how late the draw thread wakes up: a peak follower of the recent frames,
     /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
     /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
     ///
@@ -52,7 +53,7 @@ namespace osu.Framework.Timing
     ///
     /// When the compositor reports its deadline for each frame (see <see cref="DeadlineReported"/>), the lead is never shorter than
     /// the longest deadline of the last <see cref="load_window"/>: the misses which teach the lead then only cover what the deadline does not,
-    /// such as how late the game wakes up, and the lead does not need misses to follow the deadline when it changes.
+    /// and the lead does not need misses to follow the deadline when it changes.
     /// A primary which was ready before the deadline and still missed was on time: the compositor or the display missed it,
     /// so it counts as a slip. With VRR, raising the lead for such misses would even cause more of them: a frame which is ready
     /// before the previous one was shown can only be composited after that, which stretches the refresh.
@@ -336,6 +337,7 @@ namespace osu.Framework.Timing
             planned = new PacedFrame
             {
                 Target = target,
+                PlannedStart = target - draw,
                 Vblank = vblank,
                 Primary = earlierSlots == 0,
                 Lead = currentLead,
@@ -398,7 +400,7 @@ namespace osu.Framework.Timing
 
             if (paced.Start >= 0)
             {
-                recordDrawTime(readyTime - paced.Start, readyTime);
+                recordDrawTime(readyTime - paced.DrawStart, readyTime);
                 record(gpuTimes, readyTime, Math.Max(0, readyTime - Math.Max(paced.Swapped, lastReady)));
             }
 
@@ -596,7 +598,7 @@ namespace osu.Framework.Timing
             long now = Math.Max(paced.Ready, paced.Vblank);
 
             Statistics.PrimaryMissed++;
-            Statistics.LastMiss = new PacerMiss(spare, paced.Start >= 0 ? paced.Ready - paced.Start : 0);
+            Statistics.LastMiss = new PacerMiss(spare, paced.Start >= 0 ? paced.Ready - paced.Start : 0, paced.Start >= 0 ? paced.Start - paced.DrawStart : 0);
 
             if (spare < 0 || paced.Ready > paced.Target + late_tolerance)
             {
@@ -859,7 +861,18 @@ namespace osu.Framework.Timing
             /// </summary>
             public bool Settling;
 
+            /// <summary>
+            /// When the frame was planned to start, or -1 when it was not paced.
+            /// </summary>
+            public long PlannedStart = -1;
+
             public long Start = -1;
+
+            /// <summary>
+            /// Where its draw time counts from: the planned start, or the actual one when that was earlier or the frame was not paced.
+            /// </summary>
+            public long DrawStart => PlannedStart >= 0 ? Math.Min(PlannedStart, Start) : Start;
+
             public long Swapped;
             public long Ready = -1;
             public long PresentedAt = -1;
@@ -890,9 +903,10 @@ namespace osu.Framework.Timing
     }
 
     /// <summary>
-    /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), and its draw time.
+    /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), its draw time
+    /// from its actual start, and how late it started.
     /// </summary>
-    internal readonly record struct PacerMiss(long Spare, long DrawTime);
+    internal readonly record struct PacerMiss(long Spare, long DrawTime, long StartedLate);
 
     internal struct PacerStatistics
     {
