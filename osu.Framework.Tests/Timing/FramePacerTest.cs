@@ -52,6 +52,11 @@ namespace osu.Framework.Tests.Timing
             /// </summary>
             public long LatchLead;
 
+            /// <summary>
+            /// Whether the compositor reports <see cref="LatchLead"/> as its deadline with each shown frame.
+            /// </summary>
+            public bool ReportDeadline;
+
             public PacerStatistics Total;
 
             private readonly long refresh, gpuTime, drawTime;
@@ -188,6 +193,8 @@ namespace osu.Framework.Tests.Timing
                     lastAge = age;
                     starts.Remove(frame);
 
+                    if (ReportDeadline)
+                        Pacer.DeadlineReported(LatchLead, vblank);
                     Pacer.Presented(frame, vblank, refresh, true);
                 }
 
@@ -294,6 +301,41 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Pacer.Lead, Is.LessThan(2500_000), "lead");
             Assert.That(sim.Total.Early - before.Early, Is.Zero, "frames a refresh early");
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(120), "repeats (only from frames slower than planned)");
+        }
+
+        [TestCase(180)]
+        [TestCase(60)]
+        public void TestReportedDeadlineSetsTheLeadWithoutMisses(double hz)
+        {
+            var reported = new Simulation(hz, 1600_000, 800_000, 500_000) { ReportDeadline = true };
+            var learned = new Simulation(hz, 1600_000, 800_000, 500_000);
+            reported.Run(10 * second);
+            learned.Run(10 * second);
+
+            // Without the deadline, the lead learns it from misses, from 1 ms.
+            Assert.That(reported.Pacer.CompositorDeadline, Is.EqualTo(1600_000));
+            Assert.That(reported.Pacer.Lead, Is.GreaterThanOrEqualTo(1600_000), "lead");
+            Assert.That(reported.Total.PrimaryMissed, Is.LessThanOrEqualTo(5), "missed primaries");
+            Assert.That(learned.Total.PrimaryMissed, Is.GreaterThan(3 * reported.Total.PrimaryMissed), "missed primaries without the deadline");
+
+            // Above the deadline, the lead still learns how late the frames are ready, at the usual rate of misses.
+            reported.Run(5 * 60 * second);
+            Assert.That(reported.Pacer.Lead, Is.InRange(1600_000, 2000_000), "lead");
+            Assert.That(reported.Total.CountedMisses, Is.LessThanOrEqualTo(40), "misses which raised the lead");
+        }
+
+        [Test]
+        public void TestLeadFollowsALowerDeadline()
+        {
+            var sim = new Simulation(180, 2500_000, 800_000, 500_000) { ReportDeadline = true };
+            sim.Run(10 * second);
+            Assert.That(sim.Pacer.Lead, Is.GreaterThanOrEqualTo(2500_000));
+
+            // Like niri lowering its headroom: the lead comes down to the new deadline within the window of deadlines.
+            sim.LatchLead = 1200_000;
+            sim.Run(2 * second);
+            Assert.That(sim.Pacer.CompositorDeadline, Is.EqualTo(1200_000));
+            Assert.That(sim.Pacer.Lead, Is.LessThan(2500_000));
         }
 
         [Test]

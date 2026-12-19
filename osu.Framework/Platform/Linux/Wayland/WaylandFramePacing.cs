@@ -33,6 +33,8 @@ namespace osu.Framework.Platform.Linux.Wayland
         private readonly EglFrameReadyWatcher? readyWatcher;
         private readonly FramePacer pacer;
 
+        private readonly Action<ulong, long> onDeadline;
+
         private ulong swappingFrame;
         private long lastLog = -1;
 
@@ -46,8 +48,11 @@ namespace osu.Framework.Platform.Linux.Wayland
                 MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 0,
             };
 
+            onDeadline = (_, deadline) => pacer.DeadlineReported(deadline, Now());
+
             feedback.Presented += pacer.Presented;
             feedback.Discarded += pacer.Discarded;
+            feedback.DeadlineReported += onDeadline;
         }
 
         /// <summary>
@@ -55,7 +60,10 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// </summary>
         public static WaylandFramePacing? Create(IntPtr display, IntPtr surface)
         {
-            var feedback = WaylandPresentationFeedback.Create(display, surface);
+            // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
+            bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
+
+            var feedback = WaylandPresentationFeedback.Create(display, surface, requestDeadlines);
             if (feedback == null)
                 return null;
 
@@ -155,7 +163,7 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             string state = !pacer.Active ? "not pacing (no vblank timing)"
                 : pacer.FramesPerRefresh == 0 ? $"not pacing (a frame takes {ms(pacer.CpuCost)} ms on the CPU and {ms(pacer.GpuCost)} ms on the GPU, too much for a refresh of {ms(pacer.RefreshInterval)} ms)"
-                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms, draw {ms(pacer.DrawTime)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
+                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
 
             string miss = stats.LastMiss is PacerMiss last
                 ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, drew in {ms(last.DrawTime)} ms"
@@ -169,6 +177,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             feedback.Presented -= pacer.Presented;
             feedback.Discarded -= pacer.Discarded;
+            feedback.DeadlineReported -= onDeadline;
             feedback.Dispose();
             readyWatcher?.Dispose();
         }

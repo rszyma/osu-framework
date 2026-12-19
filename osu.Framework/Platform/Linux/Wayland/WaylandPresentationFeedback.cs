@@ -31,6 +31,12 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// </summary>
         public event Action<ulong>? Discarded;
 
+        /// <summary>
+        /// A frame had to be committed at the latest <c>deadline</c> nanoseconds before its presentation time to be shown then.
+        /// Raised right before <see cref="Presented"/>, and only when the compositor supports the experimental xx_presentation_deadline_v1 protocol.
+        /// </summary>
+        public event Action<ulong, long>? DeadlineReported;
+
         private const int clock_monotonic = 1;
         private const uint presentation_kind_vsync = 0x1;
         private const uint marshal_flag_destroy = 1;
@@ -46,25 +52,33 @@ namespace osu.Framework.Platform.Linux.Wayland
         private uint presentationVersion;
         private int clockId = -1;
 
+        private readonly bool requestDeadlines;
+        private IntPtr deadlineManager;
+        private uint deadlineManagerName;
+
         private readonly HashSet<IntPtr> pendingFeedback = new HashSet<IntPtr>();
         private GCHandle selfHandle;
         private bool disposed;
 
-        private WaylandPresentationFeedback(IntPtr display, IntPtr surface)
+        private WaylandPresentationFeedback(IntPtr display, IntPtr surface, bool requestDeadlines)
         {
             this.display = display;
             this.surface = surface;
+            this.requestDeadlines = requestDeadlines;
         }
 
         /// <summary>
         /// Binds the presentation-time protocol on the given connection, or returns <c>null</c> when it is not available.
         /// </summary>
-        public static WaylandPresentationFeedback? Create(IntPtr display, IntPtr surface)
+        /// <param name="display">The <c>wl_display</c> of SDL's connection.</param>
+        /// <param name="surface">The <c>wl_surface</c> of the window.</param>
+        /// <param name="requestDeadlines">Whether to also ask for the deadline of each frame, if the compositor supports it.</param>
+        public static WaylandPresentationFeedback? Create(IntPtr display, IntPtr surface, bool requestDeadlines = false)
         {
             if (display == IntPtr.Zero || surface == IntPtr.Zero || !Native.Load())
                 return null;
 
-            var feedback = new WaylandPresentationFeedback(display, surface);
+            var feedback = new WaylandPresentationFeedback(display, surface, requestDeadlines);
 
             try
             {
@@ -119,6 +133,14 @@ namespace osu.Framework.Platform.Linux.Wayland
                 return false;
             }
 
+            if (requestDeadlines)
+            {
+                Logger.Log(deadlineManager != IntPtr.Zero
+                    ? "Frame pacing uses the frame deadlines of the compositor (xx_presentation_deadline_v1)."
+                    : "Frame pacing was asked to use the compositor's frame deadlines, but the compositor does not report them (no xx_presentation_deadline_v1).",
+                    LoggingTarget.Performance);
+            }
+
             return true;
         }
 
@@ -141,6 +163,17 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             Native.AddDispatcher(feedback, &dispatchFeedback, GCHandle.ToIntPtr(selfHandle), (nint)frame);
             pendingFeedback.Add(feedback);
+
+            if (deadlineManager == IntPtr.Zero)
+                return;
+
+            // xx_presentation_deadline_manager_v1.feedback(surface, new_id)
+            IntPtr deadline = Native.MarshalArrayFlags(deadlineManager, 1, Interfaces.DeadlineFeedback, 1, 0, args);
+            if (deadline == IntPtr.Zero)
+                return;
+
+            Native.AddDispatcher(deadline, &dispatchDeadline, GCHandle.ToIntPtr(selfHandle), (nint)frame);
+            pendingFeedback.Add(deadline);
         }
 
         /// <summary>
@@ -173,12 +206,16 @@ namespace osu.Framework.Platform.Linux.Wayland
 
                         if (name == "wp_presentation" && self.presentation == IntPtr.Zero)
                             self.bindPresentation((uint)args[0], Math.Min((uint)args[2], 2u));
+                        else if (name == "xx_presentation_deadline_manager_v1" && self.requestDeadlines && self.deadlineManager == IntPtr.Zero)
+                            self.bindDeadlineManager((uint)args[0]);
                         break;
 
                     // global_remove(name)
                     case 1:
                         if ((uint)args[0] == self.presentationName)
                             self.presentation = IntPtr.Zero;
+                        if ((uint)args[0] == self.deadlineManagerName)
+                            self.deadlineManager = IntPtr.Zero;
                         break;
                 }
             }
@@ -206,6 +243,45 @@ namespace osu.Framework.Platform.Linux.Wayland
             presentationName = name;
             presentationVersion = version;
             Native.AddDispatcher(presentation, &dispatchPresentation, GCHandle.ToIntPtr(selfHandle), IntPtr.Zero);
+        }
+
+        private void bindDeadlineManager(uint name)
+        {
+            // wl_registry.bind(name, interface, version, new_id)
+            var args = stackalloc ulong[4];
+            args[0] = name;
+            args[1] = (ulong)Interfaces.DeadlineManagerName;
+            args[2] = 1;
+            args[3] = 0;
+
+            deadlineManager = Native.MarshalArrayFlags(registry, 0, Interfaces.DeadlineManager, 1, 0, args);
+            if (deadlineManager != IntPtr.Zero)
+                deadlineManagerName = name;
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static int dispatchDeadline(IntPtr implementation, IntPtr target, uint opcode, IntPtr message, ulong* args)
+        {
+            if (GCHandle.FromIntPtr(implementation).Target is not WaylandPresentationFeedback self)
+                return 0;
+
+            try
+            {
+                ulong frame = (ulong)(long)Native.GetUserData(target);
+
+                // content_update_deadline(tv_nsec) or discarded; both destroy the object.
+                long? deadline = opcode == 0 ? (uint)args[0] : null;
+                self.finishFeedback(target);
+
+                if (deadline != null)
+                    self.DeadlineReported?.Invoke(frame, deadline.Value);
+            }
+            catch
+            {
+                // Exceptions must not cross into native code.
+            }
+
+            return 0;
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -277,6 +353,13 @@ namespace osu.Framework.Platform.Linux.Wayland
                 presentation = IntPtr.Zero;
             }
 
+            if (deadlineManager != IntPtr.Zero)
+            {
+                // xx_presentation_deadline_manager_v1.destroy
+                Native.MarshalArrayFlags(deadlineManager, 0, IntPtr.Zero, 1, marshal_flag_destroy, null);
+                deadlineManager = IntPtr.Zero;
+            }
+
             if (registry != IntPtr.Zero)
                 Native.DestroyProxy(registry);
             if (displayWrapper != IntPtr.Zero)
@@ -298,6 +381,9 @@ namespace osu.Framework.Platform.Linux.Wayland
             public static readonly IntPtr PresentationName;
             public static readonly IntPtr Presentation;
             public static readonly IntPtr Feedback;
+            public static readonly IntPtr DeadlineManagerName;
+            public static readonly IntPtr DeadlineManager;
+            public static readonly IntPtr DeadlineFeedback;
 
             static Interfaces()
             {
@@ -320,6 +406,20 @@ namespace osu.Framework.Platform.Linux.Wayland
 
                 writeInterface(Presentation, PresentationName, 2, 2, presentationMethods, 1, presentationEvents);
                 writeInterface(Feedback, Marshal.StringToHGlobalAnsi("wp_presentation_feedback"), 2, 0, IntPtr.Zero, 3, feedbackEvents);
+
+                DeadlineManagerName = Marshal.StringToHGlobalAnsi("xx_presentation_deadline_manager_v1");
+                DeadlineManager = alloc(interface_size);
+                DeadlineFeedback = alloc(interface_size);
+
+                IntPtr deadlineFeedbackTypes = alloc(8 * 2);
+                ((IntPtr*)deadlineFeedbackTypes)[0] = Native.SurfaceInterface;
+                ((IntPtr*)deadlineFeedbackTypes)[1] = DeadlineFeedback;
+
+                IntPtr deadlineManagerMethods = messages(("destroy", "", nullTypes), ("feedback", "on", deadlineFeedbackTypes));
+                IntPtr deadlineFeedbackEvents = messages(("content_update_deadline", "u", nullTypes), ("discarded", "", nullTypes));
+
+                writeInterface(DeadlineManager, DeadlineManagerName, 1, 2, deadlineManagerMethods, 0, IntPtr.Zero);
+                writeInterface(DeadlineFeedback, Marshal.StringToHGlobalAnsi("xx_presentation_deadline_feedback_v1"), 1, 0, IntPtr.Zero, 2, deadlineFeedbackEvents);
             }
 
             // struct wl_interface { const char *name; int version; int method_count; const struct wl_message *methods; int event_count; const struct wl_message *events; }

@@ -50,6 +50,10 @@ namespace osu.Framework.Timing
     /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
     /// (faster than the draw time, as right after a hitch) says nothing about the lead.
     ///
+    /// When the compositor reports its deadline for each frame (see <see cref="DeadlineReported"/>), the lead is never shorter than
+    /// the longest deadline of the last <see cref="load_window"/>: the misses which teach the lead then only cover what the deadline does not,
+    /// such as how late the game wakes up, and the lead does not need misses to follow the deadline when it changes.
+    ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
     /// </remarks>
@@ -145,6 +149,16 @@ namespace osu.Framework.Timing
         /// </summary>
         private readonly Queue<(long At, long Spare)> recentHits = new Queue<(long, long)>();
 
+        /// <summary>
+        /// The deadlines the compositor reported for recent frames.
+        /// </summary>
+        private readonly Queue<(long At, long Time)> deadlines = new Queue<(long, long)>();
+
+        /// <summary>
+        /// The longest deadline of the last <see cref="load_window"/>, or 0 when none was reported.
+        /// </summary>
+        private long deadline;
+
         private long lastVblank = -1;
         private long refreshInterval;
         private double maximumRate = double.MaxValue;
@@ -212,7 +226,14 @@ namespace osu.Framework.Timing
         /// <summary>
         /// How long before its vblank the primary frame should be ready.
         /// </summary>
-        public long Lead => refreshInterval > 0 ? Math.Min(lead, refreshInterval) : lead;
+        public long Lead => refreshInterval > 0 ? Math.Min(effectiveLead, refreshInterval) : effectiveLead;
+
+        /// <summary>
+        /// The longest deadline the compositor reported for the frames of the last second, or 0 when it does not report them.
+        /// </summary>
+        public long CompositorDeadline => deadline;
+
+        private long effectiveLead => Math.Max(lead, deadline);
 
         /// <summary>
         /// How long a frame is planned to take from its start until the GPU finished it, at most one refresh.
@@ -270,6 +291,12 @@ namespace osu.Framework.Timing
             {
                 pacedSince = -1;
                 return now;
+            }
+
+            if (deadlines.Count > 0)
+            {
+                trim(deadlines, now);
+                deadline = deadlines.Count > 0 ? deadlines.Max(d => d.Time) : 0;
             }
 
             int slotsBefore = FramesPerRefresh;
@@ -473,6 +500,19 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
+        /// The compositor reported at <paramref name="now"/> that a frame had to be committed at the latest <paramref name="deadline"/>
+        /// before its presentation time to be shown then.
+        /// </summary>
+        public void DeadlineReported(long deadline, long now)
+        {
+            if (deadline < 0)
+                return;
+
+            record(deadlines, now, deadline);
+            this.deadline = Math.Max(this.deadline, deadline);
+        }
+
+        /// <summary>
         /// The compositor never showed <paramref name="frame"/>, as a newer frame replaced it before a vblank.
         /// </summary>
         public void Discarded(ulong frame)
@@ -571,7 +611,7 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            if (paced.Lead + lead_step / 2 <= lead || paced.Settling || spare >= refreshInterval || refreshInterval <= 0)
+            if (paced.Lead + lead_step / 2 <= effectiveLead || paced.Settling || spare >= refreshInterval || refreshInterval <= 0)
             {
                 // Planned before the lead was raised for an earlier miss (this lead was not tried yet), right after pacing started,
                 // or ready a whole refresh before its vblank (no lead would have helped), or no longer pacing.
@@ -579,6 +619,9 @@ namespace osu.Framework.Timing
             }
 
             descend(now);
+
+            // Learn on top of the deadline, which the lead already covered.
+            lead = effectiveLead;
 
             if (returnTo >= 0 && now - lastCountedMiss > returnPause)
             {
