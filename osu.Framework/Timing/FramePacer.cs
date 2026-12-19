@@ -53,6 +53,9 @@ namespace osu.Framework.Timing
     /// When the compositor reports its deadline for each frame (see <see cref="DeadlineReported"/>), the lead is never shorter than
     /// the longest deadline of the last <see cref="load_window"/>: the misses which teach the lead then only cover what the deadline does not,
     /// such as how late the game wakes up, and the lead does not need misses to follow the deadline when it changes.
+    /// A primary which was ready before the deadline and still missed was on time: the compositor or the display missed it,
+    /// so it counts as a slip. With VRR, raising the lead for such misses would even cause more of them: a frame which is ready
+    /// before the previous one was shown can only be composited after that, which stretches the refresh.
     ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
@@ -604,6 +607,13 @@ namespace osu.Framework.Timing
 
             if (paced.Stretched)
                 Statistics.Stretched++;
+
+            if (deadline > 0 && spare > deadline)
+            {
+                // Ready before the compositor's deadline: on time.
+                Statistics.Slips++;
+                return;
+            }
 
             if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare + paced.BackupSpacing)))
             {

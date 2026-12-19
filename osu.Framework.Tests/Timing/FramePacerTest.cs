@@ -325,6 +325,17 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
+        public void TestMissesOfFramesReadyBeforeTheDeadlineDoNotRaiseTheLead()
+        {
+            // Many slips with one frame per refresh, too many to tell from recent hits.
+            var sim = new Simulation(180, 1600_000, 800_000, 500_000, framesPerRefresh: 1) { ReportDeadline = true, SlipChance = 0.05 };
+            sim.Run(60 * second);
+
+            Assert.That(sim.Total.Slips, Is.GreaterThan(100), "slips");
+            Assert.That(sim.Pacer.Lead, Is.InRange(1600_000, 2000_000), "lead");
+        }
+
+        [Test]
         public void TestLeadFollowsALowerDeadline()
         {
             var sim = new Simulation(180, 2500_000, 800_000, 500_000) { ReportDeadline = true };
