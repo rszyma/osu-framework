@@ -77,8 +77,9 @@ namespace osu.Framework.Timing
 
         /// <summary>
         /// Longer than <see cref="target_miss_interval"/>, as frame times always vary, while the compositor's deadline mostly stays.
+        /// A repeated refresh is seen more easily than the few tenths of a millisecond which the margin costs.
         /// </summary>
-        private const long target_late_interval = 20_000_000_000;
+        private const long target_late_interval = 60_000_000_000;
 
         /// <summary>
         /// The lead and the margin come down twice as fast after each of this many target intervals without a miss

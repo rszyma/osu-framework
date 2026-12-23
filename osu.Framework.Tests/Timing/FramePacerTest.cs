@@ -289,9 +289,9 @@ namespace osu.Framework.Tests.Timing
             sim.Run(10 * 60 * second);
 
             // The simulation makes 1 in 1000 frames 2 ms slower, which no reasonable margin covers.
-            // The margin aims at one repeat per 20 s, and the lead at one per 10 s.
+            // The margin aims at one repeat per 60 s, and the lead at one per 10 s.
             double hitches = hz * 10 * 60 / 1000;
-            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hitches + 30 + 60), "repeats");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hitches + 10 + 60), "repeats");
         }
 
         [Test]
