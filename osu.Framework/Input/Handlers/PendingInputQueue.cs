@@ -27,13 +27,21 @@ namespace osu.Framework.Input.Handlers
         /// </summary>
         internal Action<long>? ButtonInputEnqueued;
 
+        /// <summary>
+        /// Invoked after a button press is dequeued, on the thread which dequeued it.
+        /// Receives the <see cref="Stopwatch"/> timestamp at which it was enqueued.
+        /// </summary>
+        internal Action<long>? ButtonPressDequeued;
+
+        private long delayTicks => (long)(Delay.TotalSeconds * Stopwatch.Frequency);
+
         public int Count => queue.Count;
 
         public bool IsEmpty => queue.IsEmpty;
 
         public void Enqueue(IInput input)
         {
-            long dueTime = Stopwatch.GetTimestamp() + (long)(Delay.TotalSeconds * Stopwatch.Frequency);
+            long dueTime = Stopwatch.GetTimestamp() + delayTicks;
 
             queue.Enqueue((input, dueTime));
 
@@ -51,6 +59,10 @@ namespace osu.Framework.Input.Handlers
 
             bool dequeued = queue.TryDequeue(out var item);
             input = item.input;
+
+            if (ButtonPressDequeued != null && input is IButtonInput { HasPress: true })
+                ButtonPressDequeued(item.dueTime - delayTicks);
+
             return dequeued;
         }
     }

@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using NUnit.Framework;
@@ -66,6 +67,27 @@ namespace osu.Framework.Tests.Input
 
             SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() >= dueTime);
             Assert.That(queue.TryDequeue(out _), Is.True);
+        }
+
+        [Test]
+        public void TestReportsWhenDequeuedPressesWereEnqueued([Values(0, 50)] int delay)
+        {
+            var arrivals = new List<long>();
+            var queue = new PendingInputQueue { Delay = TimeSpan.FromMilliseconds(delay), ButtonPressDequeued = arrivals.Add };
+
+            long before = Stopwatch.GetTimestamp();
+            queue.Enqueue(new KeyboardKeyInput(Key.Z, true));
+            long after = Stopwatch.GetTimestamp();
+            queue.Enqueue(new KeyboardKeyInput(Key.Z, false));
+            queue.Enqueue(new MousePositionAbsoluteInput());
+
+            Assert.That(arrivals, Is.Empty);
+
+            for (int i = 0; i < 3; i++)
+                dequeue(queue);
+
+            Assert.That(arrivals, Has.Count.EqualTo(1));
+            Assert.That(arrivals[0], Is.InRange(before, after));
         }
 
         private static IInput? dequeue(PendingInputQueue queue)

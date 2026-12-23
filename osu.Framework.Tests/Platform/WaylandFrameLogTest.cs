@@ -1,0 +1,408 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using osu.Framework.Logging;
+using osu.Framework.Platform;
+using osu.Framework.Platform.Linux.Wayland;
+
+namespace osu.Framework.Tests.Platform
+{
+    [TestFixture]
+    [Platform("Linux")]
+    public class WaylandFrameLogTest
+    {
+        private const string variable = "OSU_FRAMEWORK_FRAME_LOG";
+        private const long second = 1_000_000_000;
+        private const long refresh = 5_000_000;
+
+        /// <summary>
+        /// Large enough that a double would round it.
+        /// </summary>
+        private const long start = 90_071_992_547_409_931;
+
+        private string? previousVariable;
+        private string directory = null!;
+        private string path = null!;
+
+        [SetUp]
+        public void SetUp()
+        {
+            previousVariable = Environment.GetEnvironmentVariable(variable);
+            directory = Directory.CreateTempSubdirectory("frame-log-test").FullName;
+            path = Path.Combine(directory, "frames.jsonl");
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Environment.SetEnvironmentVariable(variable, previousVariable);
+            Directory.Delete(directory, true);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        public void TestOffByDefault(string? value)
+        {
+            Environment.SetEnvironmentVariable(variable, value);
+
+            Assert.That(WaylandFrameLog.Create(), Is.Null);
+            Assert.That(Directory.EnumerateFileSystemEntries(directory), Is.Empty);
+        }
+
+        [Test]
+        public void TestHeader()
+        {
+            File.WriteAllText(path, "from the last run\n");
+
+            long before = WaylandFramePacing.Now();
+            create(path).Dispose();
+            long after = WaylandFramePacing.Now();
+
+            var header = readLines().Single();
+
+            Assert.That((int)header["version"]!, Is.EqualTo(1));
+            Assert.That((int)header["pid"]!, Is.EqualTo(Environment.ProcessId));
+            Assert.That((string?)header["unit"], Is.EqualTo("ns"));
+            Assert.That((long)header["monotonic"]!, Is.InRange(before, after));
+            Assert.That(DateTimeOffset.FromUnixTimeMilliseconds((long)header["unix"]! / 1_000_000), Is.EqualTo(DateTimeOffset.UtcNow).Within(TimeSpan.FromMinutes(1)));
+        }
+
+        [Test]
+        public void TestFramesAndPresses()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                log.UpdateFrameStarted(start + 10);
+                log.PressHandled(start + 1);
+
+                draw(log, 0, start, true);
+                log.GpuFinished(0, start + 60);
+                log.Presented(0, start + 70, refresh, true);
+
+                draw(log, 1, start + 100, false);
+                log.GpuFinished(1, start + 160);
+                log.Presented(1, start + 170, refresh, true);
+
+                draw(log, 2, start + 200, null, updateKnown: false);
+                log.GpuFinished(2, start + 260);
+                log.Presented(2, start + 270, refresh, true);
+
+                // Not a second yet.
+                log.CloseLineIfDue(start + second - 1);
+                closeLine(log, start + second, 2);
+            }
+
+            var lines = readLines();
+            var line = lines[1];
+
+            Assert.That((long)line["time"]!, Is.EqualTo(start + second));
+            assertCounts(line, 3, 0, 0);
+
+            Assert.That(line["frames"]!.Select(f => f.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
+            {
+                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},\"shown\":{start + 70},\"primary\":true}}",
+                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},\"shown\":{start + 170},\"primary\":false}}",
+                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},\"shown\":{start + 270},\"primary\":null}}",
+            }));
+
+            Assert.That(line["presses"]!.Select(p => p.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
+            {
+                $"{{\"arrived\":{start + 1},\"update\":{start + 10}}}",
+            }));
+
+            // Each line starts from nothing.
+            assertCounts(lines[2], 0, 0, 0);
+            Assert.That(lines[2]["frames"], Is.Empty);
+            Assert.That(lines[2]["presses"], Is.Empty);
+        }
+
+        [Test]
+        public void TestGpuTimeAfterPresentation()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                draw(log, 0, start, true);
+                log.Presented(0, start + 70, refresh, true);
+                log.GpuFinished(0, start + 60);
+
+                // The GPU time of this one comes only after the line is closed.
+                draw(log, 1, start + second - 100, true);
+                log.Presented(1, start + second - 30, refresh, true);
+                closeLine(log, start + second, 2);
+
+                log.GpuFinished(1, start + second - 40);
+                closeLine(log, start + 2 * second, 3);
+            }
+
+            var lines = readLines();
+
+            Assert.That((long?)lines[1]["frames"]!.Single()["gpu"], Is.EqualTo(start + 60));
+            Assert.That((long?)lines[2]["frames"]!.Single()["gpu"], Is.EqualTo(start + second - 40));
+            Assert.That((long?)lines[2]["frames"]!.Single()["shown"], Is.EqualTo(start + second - 30));
+        }
+
+        [Test]
+        public void TestGpuTimeNeverArrives()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                draw(log, 0, start, true);
+                log.GpuFinished(0, start + 60);
+                log.Presented(0, start + 70, refresh, true);
+
+                // A later frame has a time, so this one has none.
+                draw(log, 1, start + 100, true);
+                log.Presented(1, start + 170, refresh, true);
+                draw(log, 2, start + 200, true);
+                log.GpuFinished(2, start + 260);
+                log.Presented(2, start + 270, refresh, true);
+
+                // No frame has a time after this one, so it is only given up in the next line.
+                draw(log, 3, start + 300, true);
+                log.Presented(3, start + 370, refresh, true);
+
+                closeLine(log, start + second, 2);
+                closeLine(log, start + 2 * second, 3);
+            }
+
+            var lines = readLines();
+
+            Assert.That(lines[1]["frames"]!.Select(f => (long?)f["gpu"]), Is.EqualTo(new long?[] { start + 60, null, start + 260 }));
+            Assert.That(lines[2]["frames"]!.Select(f => (long?)f["gpu"]), Is.EqualTo(new long?[] { null }));
+            Assert.That((long?)lines[2]["frames"]![0]!["shown"], Is.EqualTo(start + 370));
+        }
+
+        [Test]
+        public void TestWithoutGpuTimes()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                draw(log, 0, start + second - 100, true);
+                log.Presented(0, start + second - 30, refresh, true);
+                closeLine(log, start + second, 2);
+            }
+
+            Assert.That((long?)readLines()[1]["frames"]!.Single()["gpu"], Is.Null);
+        }
+
+        [Test]
+        public void TestDiscardedFrames()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                for (ulong i = 0; i < 4; i++)
+                {
+                    draw(log, i, start + (long)i * 100, i == 3);
+                    log.GpuFinished(i, start + (long)i * 100 + 60);
+                }
+
+                // The compositor can report the newer frame first.
+                log.Presented(3, start + 400, refresh, true);
+                log.Discarded(0);
+                log.Discarded(1);
+                closeLine(log, start + second, 2);
+
+                log.Discarded(2);
+            }
+
+            var lines = readLines();
+
+            assertCounts(lines[1], 4, 2, 0);
+            Assert.That((long?)lines[1]["frames"]!.Single()["shown"], Is.EqualTo(start + 400));
+
+            assertCounts(lines[2], 0, 1, 0);
+            Assert.That(lines[2]["frames"], Is.Empty);
+        }
+
+        [Test]
+        public void TestCountsWhatDoesNotFit()
+        {
+            const int extra = 5;
+
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                log.UpdateFrameStarted(start);
+
+                for (int i = 0; i < WaylandFrameLog.MAX_FRAMES_PER_LINE + extra; i++)
+                {
+                    draw(log, (ulong)i, start + i * 100, true);
+                    log.Presented((ulong)i, start + i * 100 + 70, refresh, true);
+                }
+
+                for (int i = 0; i < 1000; i++)
+                    log.PressHandled(start + i);
+            }
+
+            var line = readLines()[1];
+            int presses = line["presses"]!.Count();
+
+            Assert.That(line["frames"]!.Count(), Is.EqualTo(WaylandFrameLog.MAX_FRAMES_PER_LINE));
+            Assert.That(presses, Is.GreaterThan(0));
+            assertCounts(line, WaylandFrameLog.MAX_FRAMES_PER_LINE + extra, 0, extra + 1000 - presses);
+        }
+
+        [Test]
+        public void TestPressWithoutPacingIsNotLogged()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                log.UpdateFrameStarted(0);
+                log.PressHandled(start);
+            }
+
+            Assert.That(readLines()[1]["presses"], Is.Empty);
+        }
+
+        /// <summary>
+        /// A missing directory, and a disk which is always full.
+        /// </summary>
+        [TestCase("missing/frames.jsonl")]
+        [TestCase("/dev/full")]
+        public void TestUnwritablePath(string target)
+        {
+            target = Path.Combine(directory, target);
+
+            var messages = new List<string>();
+
+            void onEntry(LogEntry entry)
+            {
+                lock (messages)
+                {
+                    if (entry.Message.Contains(target))
+                        messages.Add(entry.Message);
+                }
+            }
+
+            // Headless hosts of other tests turn the logger off, and leave it writing to their storage, which later tests expect to be gone.
+            bool loggerEnabled = Logger.Enabled;
+            Storage? loggerStorage = Logger.Storage;
+            Logger.Storage = new NativeStorage(Path.Combine(directory, "logs"));
+            Logger.Enabled = true;
+            Logger.NewEntry += onEntry;
+
+            try
+            {
+                using (var log = create(target))
+                {
+                    // More than all buffers hold.
+                    for (int i = 0; i < 3 * WaylandFrameLog.MAX_FRAMES_PER_LINE; i++)
+                    {
+                        long time = start + i * refresh;
+
+                        log.CloseLineIfDue(time);
+                        log.UpdateFrameStarted(time);
+                        log.PressHandled(time);
+                        draw(log, (ulong)i, time, true);
+                        log.Presented((ulong)i, time + 70, refresh, true);
+                        log.GpuFinished((ulong)i, time + 60);
+                    }
+                }
+
+                lock (messages)
+                    Assert.That(messages, Has.Count.EqualTo(1));
+            }
+            finally
+            {
+                Logger.NewEntry -= onEntry;
+                Logger.Flush();
+                Logger.Enabled = loggerEnabled;
+
+                if (loggerStorage != null)
+                    Logger.Storage = loggerStorage;
+            }
+
+            Assert.That(File.Exists(path), Is.False);
+        }
+
+        [Test]
+        public void TestDoesNotAllocatePerFrame()
+        {
+            using var log = create(path);
+
+            simulate(0, 1000);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            simulate(1000, 5000);
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+
+            void simulate(int from, int to)
+            {
+                for (int i = from; i < to; i++)
+                {
+                    long time = start + i * refresh;
+
+                    log.CloseLineIfDue(time);
+                    log.UpdateFrameStarted(time);
+                    log.PressHandled(time);
+                    draw(log, (ulong)i, time, true);
+                    log.GpuFinished((ulong)i, time + 60);
+                    log.Presented((ulong)i, time + 70, refresh, true);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The times of presses come from <see cref="Stopwatch"/>, all others from CLOCK_MONOTONIC.
+        /// </summary>
+        [Test]
+        public void TestStopwatchIsMonotonicClock()
+        {
+            Assert.That(Stopwatch.Frequency, Is.EqualTo(second));
+
+            long before = WaylandFramePacing.Now();
+            long timestamp = Stopwatch.GetTimestamp();
+            long after = WaylandFramePacing.Now();
+
+            Assert.That(timestamp, Is.InRange(before, after));
+        }
+
+        private static WaylandFrameLog create(string path)
+        {
+            Environment.SetEnvironmentVariable(variable, path);
+            return WaylandFrameLog.Create()!;
+        }
+
+        private static void draw(WaylandFrameLog log, ulong frame, long time, bool? primary, bool updateKnown = true)
+        {
+            log.DrawStarted(time + 30, primary);
+            log.UpdateFrameTaken(updateKnown ? time + 10 : 0, updateKnown ? time + 20 : 0);
+            log.SwapCalled(frame, time + 50);
+        }
+
+        /// <summary>
+        /// Closes a line and waits until the file has this many lines. The log keeps a line open while the one before is being written.
+        /// </summary>
+        private void closeLine(WaylandFrameLog log, long time, int expectedLines)
+        {
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                log.CloseLineIfDue(time);
+                return File.Exists(path) && File.ReadAllText(path).Count(c => c == '\n') >= expectedLines;
+            }, TimeSpan.FromSeconds(10)), Is.True);
+        }
+
+        private static void assertCounts(JObject line, int made, int discarded, int dropped) =>
+            Assert.That(((int)line["made"]!, (int)line["discarded"]!, (int)line["dropped"]!), Is.EqualTo((made, discarded, dropped)));
+
+        private JObject[] readLines() => File.ReadAllLines(path).Select(JObject.Parse).ToArray();
+    }
+}

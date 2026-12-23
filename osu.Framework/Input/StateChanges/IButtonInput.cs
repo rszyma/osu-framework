@@ -8,5 +8,9 @@ namespace osu.Framework.Input.StateChanges
     /// </summary>
     internal interface IButtonInput
     {
+        /// <summary>
+        /// Whether this presses at least one button.
+        /// </summary>
+        bool HasPress { get; }
     }
 }

@@ -17,6 +17,20 @@ namespace osu.Framework.Input.StateChanges
     {
         public ImmutableArray<ButtonInputEntry<TButton>> Entries;
 
+        bool IButtonInput.HasPress
+        {
+            get
+            {
+                foreach (var entry in Entries)
+                {
+                    if (entry.IsPressed)
+                        return true;
+                }
+
+                return false;
+            }
+        }
+
         protected ButtonInput(IEnumerable<ButtonInputEntry<TButton>> entries)
         {
             Entries = entries.ToImmutableArray();

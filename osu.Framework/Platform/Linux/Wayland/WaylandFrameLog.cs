@@ -1,0 +1,411 @@
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// See the LICENCE file in the repository root for full licence text.
+
+using System;
+using System.Buffers;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using osu.Framework.Logging;
+
+namespace osu.Framework.Platform.Linux.Wayland
+{
+    /// <summary>
+    /// Writes when each step of each shown frame happened to a file, for tools which follow frames from the input to the screen.
+    /// Set OSU_FRAMEWORK_FRAME_LOG to the path of the file to turn it on.
+    /// </summary>
+    /// <remarks>
+    /// The file has one JSON object per line. All times are CLOCK_MONOTONIC in nanoseconds, or null when they are not known.
+    ///
+    /// The first line has the format <c>version</c>, the <c>pid</c>, the <c>unit</c> of the times, and the same moment
+    /// as <c>monotonic</c> and as <c>unix</c> time.
+    ///
+    /// About every second while frames are paced, a line follows with
+    /// <list type="bullet">
+    /// <item><c>time</c>: when the line was closed.</item>
+    /// <item><c>made</c>, <c>discarded</c>: how many frames were swapped, and how many the compositor reported as never shown, since the line before.</item>
+    /// <item><c>dropped</c>: how many shown frames and presses are missing in the log, as they did not fit in its buffers.</item>
+    /// <item><c>frames</c>: the shown frames, in the order they were shown. <c>update</c> and <c>update_end</c>: its update frame started and finished.
+    /// <c>draw</c>: the frame pacing let the draw thread start (it can still wait for an update frame then).
+    /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
+    /// <c>shown</c>: the presentation time exactly as the compositor sent it.
+    /// <c>primary</c>: whether it was planned as the frame to be shown (true) or as a backup (false), or null when it was not paced.</item>
+    /// <item><c>presses</c>: the button presses. <c>arrived</c>: the input handler received it. <c>update</c>: the update frame which handled it started.
+    /// The first shown frame whose <c>update</c> is not earlier shows its effect, and can be in a later line.</item>
+    /// </list>
+    ///
+    /// The draw and update threads only fill preallocated buffers. Another thread formats and writes them.
+    /// </remarks>
+    internal sealed class WaylandFrameLog : IDisposable
+    {
+        private const int format_version = 1;
+
+        private const long line_interval = 1_000_000_000;
+
+        /// <summary>
+        /// Enough for a few seconds of shown frames, in case writing a line takes that long.
+        /// </summary>
+        internal const int MAX_FRAMES_PER_LINE = 2048;
+
+        private const int max_frames_in_flight = 256;
+        private const int max_presses = 256;
+
+        private readonly string path;
+        private readonly Thread thread;
+        private readonly AutoResetEvent lineReady = new AutoResetEvent(false);
+        private volatile bool disposed;
+
+        // Used by the draw thread.
+        private readonly Frame[] inFlight = new Frame[max_frames_in_flight];
+        private readonly Line[] lines = { new Line(), new Line() };
+        private int currentLine;
+        private long lineStarted = -1;
+        private Frame drawing;
+        private ulong? lastGpuFrame;
+
+        /// <summary>
+        /// The line which the writing thread works on. It sets this to null when it is done, and never does once writing failed.
+        /// </summary>
+        private volatile Line? closedLine;
+
+        // Presses go from the update thread to the draw thread. Each index is only written by one of them.
+        private readonly Press[] presses = new Press[max_presses];
+        private int pressesAdded;
+        private int pressesTaken;
+        private int pressesDropped;
+        private long updateFrameStart;
+
+        private WaylandFrameLog(string path)
+        {
+            this.path = path;
+
+            thread = new Thread(run)
+            {
+                Name = "FrameLog",
+                IsBackground = true,
+            };
+            thread.Start();
+        }
+
+        /// <summary>
+        /// Starts the log, or returns <c>null</c> when it is not asked for.
+        /// </summary>
+        public static WaylandFrameLog? Create()
+        {
+            string? path = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_LOG");
+            return string.IsNullOrEmpty(path) ? null : new WaylandFrameLog(path);
+        }
+
+        #region Update thread
+
+        /// <param name="time">When the update frame started, or 0 when frames are not paced.</param>
+        public void UpdateFrameStarted(long time) => updateFrameStart = time;
+
+        /// <summary>
+        /// The current update frame handles a button press.
+        /// </summary>
+        /// <param name="arrived">The <see cref="Stopwatch"/> timestamp of the press, which is CLOCK_MONOTONIC in nanoseconds on Linux.</param>
+        public void PressHandled(long arrived)
+        {
+            if (updateFrameStart <= 0)
+                return;
+
+            int added = pressesAdded;
+
+            if (added - Volatile.Read(ref pressesTaken) >= max_presses)
+            {
+                Interlocked.Increment(ref pressesDropped);
+                return;
+            }
+
+            presses[added % max_presses] = new Press { Arrived = arrived, Update = updateFrameStart };
+            Volatile.Write(ref pressesAdded, added + 1);
+        }
+
+        #endregion
+
+        #region Draw thread
+
+        /// <param name="time">When the frame started.</param>
+        /// <param name="primary">Whether the frame is planned to be the one shown, or null when it is not paced.</param>
+        public void DrawStarted(long time, bool? primary) => drawing = new Frame { Draw = time, Primary = primary };
+
+        /// <summary>
+        /// The current frame draws the update frame which ran at this time (0 when unknown).
+        /// </summary>
+        public void UpdateFrameTaken(long started, long finished)
+        {
+            drawing.Update = started;
+            drawing.UpdateEnd = finished;
+        }
+
+        public void SwapCalled(ulong frame, long time)
+        {
+            drawing.Number = frame;
+            drawing.Swap = time;
+
+            inFlight[frame % max_frames_in_flight] = drawing;
+            lines[currentLine].Made++;
+        }
+
+        public void GpuFinished(ulong frame, long time)
+        {
+            lastGpuFrame = frame;
+
+            ref var pending = ref inFlight[frame % max_frames_in_flight];
+
+            if (pending.Swap > 0 && pending.Number == frame)
+            {
+                pending.Gpu = time;
+                return;
+            }
+
+            // Already shown: one of the newest frames of the line.
+            var line = lines[currentLine];
+
+            for (int i = line.FrameCount - 1; i >= 0 && line.Frames[i].Number >= frame; i--)
+            {
+                if (line.Frames[i].Number == frame)
+                    line.Frames[i].Gpu = time;
+            }
+        }
+
+        public void Presented(ulong frame, long presentationTime, long refresh, bool vsync)
+        {
+            ref var pending = ref inFlight[frame % max_frames_in_flight];
+            var line = lines[currentLine];
+
+            if (pending.Swap <= 0 || pending.Number != frame || line.FrameCount == MAX_FRAMES_PER_LINE)
+            {
+                line.Dropped++;
+                return;
+            }
+
+            pending.Shown = presentationTime;
+            line.Frames[line.FrameCount++] = pending;
+            pending = default;
+        }
+
+        public void Discarded(ulong frame) => lines[currentLine].Discarded++;
+
+        /// <summary>
+        /// Hands the frames shown so far to the writing thread, about once per second.
+        /// </summary>
+        public void CloseLineIfDue(long now)
+        {
+            if (lineStarted < 0)
+                lineStarted = now;
+
+            // When the line before is still being written, this one goes on.
+            if (now - lineStarted < line_interval || closedLine != null)
+                return;
+
+            lineStarted = now;
+
+            var line = lines[currentLine];
+            currentLine = 1 - currentLine;
+            var next = lines[currentLine];
+
+            int count = line.FrameCount;
+            while (count > 0 && waitsForGpu(line.Frames[count - 1], now))
+                count--;
+
+            for (int i = count; i < line.FrameCount; i++)
+                next.Frames[next.FrameCount++] = line.Frames[i];
+
+            line.FrameCount = count;
+            closeLine(line, now);
+
+            closedLine = line;
+            lineReady.Set();
+        }
+
+        /// <summary>
+        /// Whether the GPU time of a shown frame can still arrive. It is reported by another thread, so it can come after the presentation.
+        /// GPU times arrive in frame order, so a frame has none if a later frame has one.
+        /// </summary>
+        private bool waitsForGpu(in Frame frame, long now) => frame.Gpu <= 0 && frame.Number > lastGpuFrame && now - frame.Shown < line_interval;
+
+        private void closeLine(Line line, long now)
+        {
+            line.Time = now;
+            line.Dropped += Interlocked.Exchange(ref pressesDropped, 0);
+
+            int added = Volatile.Read(ref pressesAdded);
+            int taken = pressesTaken;
+
+            while (taken != added)
+                line.Presses[line.PressCount++] = presses[taken++ % max_presses];
+
+            Volatile.Write(ref pressesTaken, taken);
+        }
+
+        #endregion
+
+        #region Writing thread
+
+        private void run()
+        {
+            try
+            {
+                // Without a buffer, so that each line is written at once.
+                using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 0);
+                var buffer = new ArrayBufferWriter<byte>(1 << 16);
+                using var json = new Utf8JsonWriter(buffer);
+
+                void endLine()
+                {
+                    json.Flush();
+                    json.Reset();
+                    buffer.Write("\n"u8);
+                    file.Write(buffer.WrittenSpan);
+                    buffer.ResetWrittenCount();
+                }
+
+                writeHeader(json);
+                endLine();
+
+                while (true)
+                {
+                    lineReady.WaitOne();
+                    bool last = disposed;
+
+                    if (closedLine is Line line)
+                    {
+                        writeLine(json, line);
+                        endLine();
+                        line.Clear();
+                        closedLine = null;
+                    }
+
+                    if (!last)
+                        continue;
+
+                    // The other threads have stopped, so the unfinished line can be used here.
+                    if (lineStarted >= 0)
+                    {
+                        closeLine(lines[currentLine], WaylandFramePacing.Now());
+                        writeLine(json, lines[currentLine]);
+                        endLine();
+                    }
+
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Log($"Stopped writing the frame log to {path}: {e.Message}");
+            }
+        }
+
+        private static void writeHeader(Utf8JsonWriter json)
+        {
+            long monotonic = WaylandFramePacing.Now();
+            long unix = (DateTime.UtcNow - DateTime.UnixEpoch).Ticks * TimeSpan.NanosecondsPerTick;
+
+            json.WriteStartObject();
+            json.WriteNumber("version", format_version);
+            json.WriteNumber("pid", Environment.ProcessId);
+            json.WriteString("unit", "ns");
+            json.WriteNumber("monotonic", monotonic);
+            json.WriteNumber("unix", unix);
+            json.WriteEndObject();
+        }
+
+        private static void writeLine(Utf8JsonWriter json, Line line)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("time", line.Time);
+            json.WriteNumber("made", line.Made);
+            json.WriteNumber("discarded", line.Discarded);
+            json.WriteNumber("dropped", line.Dropped);
+
+            json.WriteStartArray("frames");
+
+            foreach (ref readonly var frame in line.Frames.AsSpan(0, line.FrameCount))
+            {
+                json.WriteStartObject();
+                writeTime(json, "update", frame.Update);
+                writeTime(json, "update_end", frame.UpdateEnd);
+                writeTime(json, "draw", frame.Draw);
+                writeTime(json, "swap", frame.Swap);
+                writeTime(json, "gpu", frame.Gpu);
+                writeTime(json, "shown", frame.Shown);
+
+                if (frame.Primary is bool primary)
+                    json.WriteBoolean("primary", primary);
+                else
+                    json.WriteNull("primary");
+
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
+            json.WriteStartArray("presses");
+
+            foreach (ref readonly var press in line.Presses.AsSpan(0, line.PressCount))
+            {
+                json.WriteStartObject();
+                writeTime(json, "arrived", press.Arrived);
+                writeTime(json, "update", press.Update);
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+
+        private static void writeTime(Utf8JsonWriter json, string name, long time)
+        {
+            if (time > 0)
+                json.WriteNumber(name, time);
+            else
+                json.WriteNull(name);
+        }
+
+        #endregion
+
+        /// <summary>
+        /// Writes what is left. Call when the draw and update threads have stopped.
+        /// </summary>
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+
+            disposed = true;
+            lineReady.Set();
+
+            // Do not hold up the exit for a disk which does not respond.
+            if (thread.Join(TimeSpan.FromSeconds(2)))
+                lineReady.Dispose();
+        }
+
+        /// <summary>
+        /// The times of one frame, 0 when unknown.
+        /// </summary>
+        private struct Frame
+        {
+            public ulong Number;
+            public long Update, UpdateEnd, Draw, Swap, Gpu, Shown;
+            public bool? Primary;
+        }
+
+        private struct Press
+        {
+            public long Arrived, Update;
+        }
+
+        private sealed class Line
+        {
+            public readonly Frame[] Frames = new Frame[MAX_FRAMES_PER_LINE];
+            public readonly Press[] Presses = new Press[max_presses];
+
+            public long Time;
+            public int Made, Discarded, Dropped, FrameCount, PressCount;
+
+            public void Clear() => Made = Discarded = Dropped = FrameCount = PressCount = 0;
+        }
+    }
+}

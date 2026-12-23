@@ -477,6 +477,7 @@ namespace osu.Framework.Platform
 
             var pacing = framePacing;
             long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
+            frameLog?.UpdateFrameStarted(frameStarted);
 
             if (Window == null)
             {
@@ -520,6 +521,8 @@ namespace osu.Framework.Platform
         /// </summary>
         private volatile WaylandFramePacing framePacing;
 
+        private WaylandFrameLog frameLog;
+
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 
@@ -536,7 +539,7 @@ namespace osu.Framework.Platform
                 framePacingCreated = true;
 
                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake());
+                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
 
                 Logger.Log(framePacing != null
                     ? "Pacing draw frames to the display with Wayland presentation feedback."
@@ -846,6 +849,14 @@ namespace osu.Framework.Platform
 
                     foreach (var handler in AvailableInputHandlers)
                         handler.ButtonInputReceived = updateSleep.WakeAt;
+                }
+
+                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
+                {
+                    frameLog = log;
+
+                    foreach (var handler in AvailableInputHandlers)
+                        handler.ButtonPressCollected = log.PressHandled;
                 }
 
                 initialiseInputHandlers();
@@ -1574,6 +1585,7 @@ namespace osu.Framework.Platform
             DebugConfig?.Dispose();
 
             Window?.Dispose();
+            frameLog?.Dispose();
 
             LoadingComponentsLogger.LogAndFlush();
             Logger.FlushForShutdown();
