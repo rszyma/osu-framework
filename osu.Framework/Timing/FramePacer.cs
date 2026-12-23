@@ -99,6 +99,12 @@ namespace osu.Framework.Timing
         private const long max_draw_time_rise = 500_000;
 
         /// <summary>
+        /// The longest draw time, in refreshes. The CPU works on a frame while the GPU works on the one before,
+        /// so frames which take almost a refresh on each keep up, but each takes almost two refreshes from its start.
+        /// </summary>
+        private const int max_draw_refreshes = 2;
+
+        /// <summary>
         /// The time constant of the draw time coming down (by 1/2000 of itself per millisecond), slow enough not to move the age visibly.
         /// </summary>
         private const long draw_time_decay = 2_000_000_000;
@@ -245,14 +251,14 @@ namespace osu.Framework.Timing
         private long effectiveLead => Math.Max(lead, deadline);
 
         /// <summary>
-        /// How long a frame is planned to take from its start until the GPU finished it, at most one refresh.
+        /// How long a frame is planned to take from its start until the GPU finished it, at most <see cref="max_draw_refreshes"/> refreshes.
         /// </summary>
         public long DrawTime
         {
             get
             {
                 long time = drawTime >= 0 ? drawTime : initial_draw_time;
-                return refreshInterval > 0 ? Math.Min(time, refreshInterval) : time;
+                return refreshInterval > 0 ? Math.Min(time, max_draw_refreshes * refreshInterval) : time;
             }
         }
 
@@ -410,7 +416,7 @@ namespace osu.Framework.Timing
 
             if (paced.Start >= 0)
             {
-                recordDrawTime(readyTime - paced.DrawStart, readyTime);
+                recordDrawTime(readyTime - paced.DrawStart, readyTime, paced.Target >= 0);
                 record(gpuTimes, readyTime, Math.Max(0, readyTime - Math.Max(paced.Swapped, lastReady)));
             }
 
@@ -725,11 +731,14 @@ namespace osu.Framework.Timing
             }
         }
 
-        private void recordDrawTime(long time, long now)
+        private void recordDrawTime(long time, long now, bool wasPaced)
         {
+            // Frames which are not paced can queue for the GPU, so more than a refresh says nothing about paced ones.
+            long longest = refreshInterval > 0 ? (wasPaced ? max_draw_refreshes : 1) * refreshInterval : long.MaxValue;
+
             if (drawTime < 0)
             {
-                drawTime = refreshInterval > 0 ? Math.Min(time, refreshInterval) : time;
+                drawTime = Math.Min(time, longest);
                 drawTimeUpdated = now;
                 return;
             }
@@ -744,9 +753,7 @@ namespace osu.Framework.Timing
             if (time > drawTime)
                 drawTime = Math.Min(time, drawTime + max_draw_time_rise);
 
-            // A hitch longer than a refresh says nothing about the frames after it.
-            if (refreshInterval > 0)
-                drawTime = Math.Min(drawTime, refreshInterval);
+            drawTime = Math.Min(drawTime, longest);
         }
 
         /// <summary>

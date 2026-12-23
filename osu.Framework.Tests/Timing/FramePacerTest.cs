@@ -64,6 +64,11 @@ namespace osu.Framework.Tests.Timing
 
             public PacerStatistics Total;
 
+            /// <summary>
+            /// How long before its vblank the last shown frame started.
+            /// </summary>
+            public long LastAge => lastAge;
+
             private readonly long refresh, gpuTime, drawTime;
             private readonly bool readyReported;
             private readonly Random random = new Random(1);
@@ -680,6 +685,23 @@ namespace osu.Framework.Tests.Timing
             var sim = new Simulation(180, 1200_000, 800_000, 500_000) { ReportDeadline = true };
             sim.Run(60 * second);
             Assert.That(sim.Pacer.RememberedHits, Is.InRange(1, 181));
+        }
+
+        [TestCase(180, 2500, 3500)]
+        [TestCase(180, 3500, 4000)]
+        [TestCase(60, 9000, 11000)]
+        public void TestFramesWhoseCpuAndGpuTimeTogetherExceedARefresh(double hz, long cpuMicroseconds, long gpuMicroseconds)
+        {
+            // Each fits into a refresh, so the frames keep up, but they must start more than a refresh before they are ready.
+            var sim = new Simulation(hz, 1200_000, gpuMicroseconds * 1000, cpuMicroseconds * 1000, framesPerRefresh: 1);
+            sim.Run(20 * second);
+            var before = sim.Total;
+            sim.Run(10 * second);
+
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+            Assert.That(sim.Total.PrimaryMissed - before.PrimaryMissed, Is.LessThan(hz * 10 / 50), "missed primaries");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hz * 10 / 50), "repeats");
+            Assert.That(sim.LastAge, Is.LessThan((cpuMicroseconds + gpuMicroseconds) * 1000 + 3 * ms), "age of the shown frame");
         }
 
         [Test]
