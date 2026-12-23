@@ -322,6 +322,26 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Pacer.DrawMargin, Is.LessThan(before / 2), "margin with even frames");
         }
 
+        [TestCase(45)]
+        [TestCase(60)]
+        public void TestMarginFollowsALighterScene(double hz)
+        {
+            // Like a map after the song select: the frames take less time, and vary less.
+            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { ExtraGpuTime = 4 * ms, GpuTail = 500_000, ReportDeadline = true };
+            sim.Run(5 * 60 * second);
+            long heavy = sim.Pacer.DrawMargin;
+            Assert.That(heavy, Is.GreaterThan(1500_000), "margin in the heavy scene");
+
+            sim.ExtraGpuTime = 0;
+            sim.GpuTail = 100_000;
+            sim.Run(5 * second);
+            Assert.That(sim.Pacer.DrawMargin, Is.LessThan(heavy / 2), "margin in the light scene");
+
+            var before = sim.Total;
+            sim.Run(60 * second);
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hz * 60 / 1000 + 10), "repeats");
+        }
+
         [Test]
         public void TestVaryingGpuTime()
         {
