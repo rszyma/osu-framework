@@ -253,7 +253,7 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             string state = !pacer.Active ? "not pacing (no vblank timing)"
                 : pacer.FramesPerRefresh == 0 ? $"not pacing (a frame takes {ms(pacer.CpuCost)} ms on the CPU and {ms(pacer.GpuCost)} ms on the GPU, too much for a refresh of {ms(pacer.RefreshInterval)} ms)"
-                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
+                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} + {ms(pacer.DrawMargin)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
 
             string miss = stats.LastMiss is PacerMiss last
                 ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, started {ms(last.StartedLate)} ms late, drew in {ms(last.DrawTime)} ms"

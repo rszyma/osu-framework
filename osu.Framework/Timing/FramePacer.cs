@@ -27,6 +27,11 @@ namespace osu.Framework.Timing
     /// how late the draw thread wakes up: a peak follower of the recent frames,
     /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
     /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
+    /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
+    /// The margin is learned like the lead, aiming at one repeated refresh per <see cref="target_late_interval"/>: each slightly late primary
+    /// whose vblank showed nothing new raises it by <see cref="lead_step"/>, and in between it comes down slowly.
+    /// So it is only as long as the frame times vary, and stays at zero while backups cover the late primaries.
+    /// Hitches do not change it, as no reasonable margin covers them.
     ///
     /// The lead covers how long before the vblank the compositor takes the frame. It is learned from the presentation feedback,
     /// aiming at one missed primary per <see cref="target_miss_interval"/>: each primary which was ready on time but missed its vblank
@@ -70,10 +75,15 @@ namespace osu.Framework.Timing
         private const long target_miss_interval = 10_000_000_000;
 
         /// <summary>
-        /// The lead comes down twice as fast after each interval this long without a counted miss (up to <see cref="max_descent_speedup"/>),
-        /// so that it recovers quickly when it is far too high.
+        /// Longer than <see cref="target_miss_interval"/>, as frame times always vary, while the compositor's deadline mostly stays.
         /// </summary>
-        private const long descent_speedup_interval = 20_000_000_000;
+        private const long target_late_interval = 20_000_000_000;
+
+        /// <summary>
+        /// The lead and the margin come down twice as fast after each of this many target intervals without a miss
+        /// (up to <see cref="max_descent_speedup"/>), so that they recover quickly when they are far too high.
+        /// </summary>
+        private const int descent_speedup_intervals = 2;
 
         private const int max_descent_speedup = 16;
 
@@ -217,6 +227,14 @@ namespace osu.Framework.Timing
 
         private long drawTime = -1;
         private long drawTimeUpdated;
+
+        private long drawMargin;
+
+        /// <summary>
+        /// How long frames were paced since the last late primary which raised the margin.
+        /// </summary>
+        private long pacedWithoutLate;
+
         private long lastReady = long.MinValue;
         private long lastLoadUpdate = long.MinValue;
 
@@ -278,6 +296,13 @@ namespace osu.Framework.Timing
                 return refreshInterval > 0 ? Math.Min(time, max_draw_refreshes * refreshInterval) : time;
             }
         }
+
+        /// <summary>
+        /// How much earlier than <see cref="DrawTime"/> asks for frames start, for frames slower than the recent ones.
+        /// </summary>
+        public long DrawMargin => Math.Min(drawMargin, maximumDrawMargin);
+
+        private long maximumDrawMargin => refreshInterval > 0 ? Math.Min(DrawTime, refreshInterval / 4) : DrawTime;
 
         /// <summary>
         /// The busier of the CPU and the GPU per frame (in 9 of 10 recent frames).
@@ -362,18 +387,22 @@ namespace osu.Framework.Timing
             long earlierSlots = Math.Min(slots - 1, (primary - earliest) / slot);
             long target = primary - earlierSlots * slot;
 
+            // The margin only moves the start, so that it never makes a frame skip a vblank.
+            long start = Math.Max(now, target - draw - DrawMargin);
+
             planned = new PacedFrame
             {
                 Target = target,
-                PlannedStart = target - draw,
+                PlannedStart = start,
                 Vblank = vblank,
                 Primary = earlierSlots == 0,
                 Lead = currentLead,
+                DrawMargin = DrawMargin,
                 Settling = now - pacedSince < settle_time,
                 BackupSpacing = slots > 1 ? slot : 0,
             };
 
-            return target - draw;
+            return start;
         }
 
         /// <summary>
@@ -626,6 +655,15 @@ namespace osu.Framework.Timing
         {
             Statistics.Early++;
 
+            if (paced.DrawMargin > 0)
+            {
+                // It can also have been ready early because of the margin.
+                if (paced.DrawMargin - lead_step / 2 < drawMargin)
+                    drawMargin = Math.Max(0, DrawMargin - lead_step);
+
+                return;
+            }
+
             // Unless ready much earlier than planned, or already lowered since this frame was planned.
             if (paced.Ready >= paced.Target - late_tolerance && paced.Lead - lead_step / 2 < lead)
                 lead = Math.Max(0, lead - lead_step);
@@ -643,6 +681,10 @@ namespace osu.Framework.Timing
             {
                 // Ready after its vblank, or later than planned: the frame's own fault.
                 Statistics.LateFrames++;
+
+                if (paced.NothingShown)
+                    onLate(paced);
+
                 return;
             }
 
@@ -697,6 +739,23 @@ namespace osu.Framework.Timing
                 returnTo = burstBase;
                 returnPause = burst_window;
             }
+        }
+
+        /// <summary>
+        /// A primary was ready later than planned, and the refresh before was repeated.
+        /// </summary>
+        private void onLate(PacedFrame paced)
+        {
+            // Planned before the margin was raised for an earlier one, or right after pacing started.
+            if (paced.Settling || paced.DrawMargin + lead_step / 2 < DrawMargin)
+                return;
+
+            // A hitch, not the usual variation. Without the margin, or a longer margin would let longer hitches raise it further.
+            if (paced.Ready - paced.Target + paced.DrawMargin > DrawTime / 2)
+                return;
+
+            drawMargin = Math.Min(DrawMargin + lead_step, maximumDrawMargin);
+            pacedWithoutLate = 0;
         }
 
         /// <summary>
@@ -761,10 +820,9 @@ namespace osu.Framework.Timing
 
             leadUpdated = now;
 
-            int speedup = 1 << (int)Math.Min(4, (now - lastCountedMiss) / descent_speedup_interval);
-            speedup = Math.Min(speedup, max_descent_speedup);
-
-            lead = Math.Max(0, lead - lead_step * passed * speedup / target_miss_interval);
+            lead = Math.Max(0, lead - lead_step * passed * descentSpeedup(now - lastCountedMiss, target_miss_interval) / target_miss_interval);
+            pacedWithoutLate += passed;
+            drawMargin = Math.Max(0, drawMargin - lead_step * passed * descentSpeedup(pacedWithoutLate, target_late_interval) / target_late_interval);
 
             if (returnTo >= 0 && now - lastCountedMiss > returnPause)
             {
@@ -777,6 +835,9 @@ namespace osu.Framework.Timing
             if (lead <= deadline)
                 deadlineTooShort = false;
         }
+
+        private static int descentSpeedup(long withoutMiss, long targetInterval) =>
+            Math.Min(max_descent_speedup, 1 << (int)Math.Min(30, withoutMiss / (descent_speedup_intervals * targetInterval)));
 
         private void recordDrawTime(long time, long now, bool wasPaced)
         {
@@ -925,6 +986,11 @@ namespace osu.Framework.Timing
             /// The lead the frame was planned with.
             /// </summary>
             public long Lead;
+
+            /// <summary>
+            /// The <see cref="FramePacer.DrawMargin"/> it was planned with.
+            /// </summary>
+            public long DrawMargin;
 
             /// <summary>
             /// Whether the frame was planned right after pacing (re)started.

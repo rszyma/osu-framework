@@ -33,6 +33,11 @@ namespace osu.Framework.Tests.Timing
             public long GpuJitter;
 
             /// <summary>
+            /// How much longer than <c>gpuTime</c> frames take on the GPU on average, where few take much longer (exponentially spread).
+            /// </summary>
+            public long GpuTail;
+
+            /// <summary>
             /// Up to how much later than asked the draw thread wakes up for each frame (evenly spread), as on a CPU in a deep idle state.
             /// </summary>
             public long WakeJitter;
@@ -135,7 +140,8 @@ namespace osu.Framework.Tests.Timing
                     Pacer.AfterSwap(frame, now);
                     starts[frame] = frameStart;
 
-                    long ready = Math.Max(now, gpuFree) + gpuTime + ExtraGpuTime + (GpuJitter > 0 ? (long)(random.NextDouble() * GpuJitter) : 0);
+                    long ready = Math.Max(now, gpuFree) + gpuTime + ExtraGpuTime + (GpuJitter > 0 ? (long)(random.NextDouble() * GpuJitter) : 0)
+                                                                       - (GpuTail > 0 ? (long)(Math.Log(1 - random.NextDouble()) * GpuTail) : 0);
                     gpuFree = ready;
                     gpuQueue.Enqueue(ready);
 
@@ -268,6 +274,52 @@ namespace osu.Framework.Tests.Timing
             // The simulation makes 1 in 1000 frames 2 ms slower, which are late anyway. Measured from the actual start, 41% were late.
             long frames = (long)(hz * 5 * 60);
             Assert.That(sim.Total.LateFrames - before.LateFrames, Is.LessThanOrEqualTo(frames / 400), "late frames");
+        }
+
+        [TestCase(45)]
+        [TestCase(60)]
+        [TestCase(180)]
+        public void TestFramesSlightlySlowerThanTheRecentOnesAreRarelyLate(double hz)
+        {
+            // Each new slowest frame of the last seconds is late, as the draw time only follows it afterwards.
+            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { GpuTail = 150_000, ReportDeadline = true };
+            sim.Run(60 * second);
+
+            var before = sim.Total;
+            sim.Run(10 * 60 * second);
+
+            // The simulation makes 1 in 1000 frames 2 ms slower, which no reasonable margin covers.
+            // The margin aims at one repeat per 20 s, and the lead at one per 10 s.
+            double hitches = hz * 10 * 60 / 1000;
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hitches + 30 + 60), "repeats");
+        }
+
+        [Test]
+        public void TestBackupsNeedNoMargin()
+        {
+            var sim = new Simulation(180, 1200_000, 600_000, 500_000) { GpuTail = 150_000, ReportDeadline = true };
+            sim.Run(5 * 60 * second);
+
+            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
+            Assert.That(sim.Total.LateFrames, Is.GreaterThan(50), "late primaries");
+            Assert.That(sim.Pacer.DrawMargin, Is.LessThan(100_000), "margin");
+        }
+
+        [Test]
+        public void TestMarginComesDownWhenFramesGetEven()
+        {
+            var sim = new Simulation(60, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { GpuTail = 150_000, ReportDeadline = true };
+            sim.Run(5 * 60 * second);
+            long before = sim.Pacer.DrawMargin;
+            Assert.That(before, Is.GreaterThan(250_000), "margin");
+
+            sim.Pause(5 * 60 * second);
+            sim.Run(1 * second);
+            Assert.That(sim.Pacer.DrawMargin, Is.InRange(before - 100_000, before + 250_000), "margin after a break");
+
+            sim.GpuTail = 0;
+            sim.Run(5 * 60 * second);
+            Assert.That(sim.Pacer.DrawMargin, Is.LessThan(before / 2), "margin with even frames");
         }
 
         [Test]
