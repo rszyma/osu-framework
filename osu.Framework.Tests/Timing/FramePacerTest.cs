@@ -709,6 +709,7 @@ namespace osu.Framework.Tests.Timing
         {
             var pacer = new FramePacer();
             Assert.That(pacer.NextFrameStart(123), Is.EqualTo(123));
+            Assert.That(pacer.NextIsPaced, Is.False);
             Assert.That(pacer.Active, Is.False);
         }
 
@@ -720,12 +721,15 @@ namespace osu.Framework.Tests.Timing
             pacer.AfterSwap(frame, 1 * ms);
             pacer.Presented(frame, 5 * ms, 5_556_000, true);
             Assert.That(pacer.Active, Is.True);
+            pacer.NextFrameStart(6 * ms);
+            Assert.That(pacer.NextIsPaced, Is.True);
 
             frame = pacer.BeforeSwap();
             pacer.AfterSwap(frame, 7 * ms);
             pacer.Presented(frame, 8 * ms, 0, false);
             Assert.That(pacer.Active, Is.False);
             Assert.That(pacer.NextFrameStart(9 * ms), Is.EqualTo(9 * ms));
+            Assert.That(pacer.NextIsPaced, Is.False);
         }
 
         [Test]

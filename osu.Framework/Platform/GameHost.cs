@@ -553,13 +553,7 @@ namespace osu.Framework.Platform
             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
             var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
 
-            // The pacing sleeps until the frame should start, so the frame limiter must not sleep as well.
-            if (pacing != null)
-            {
-                throttlingBeforePacing ??= DrawThread.Clock.Throttling;
-                DrawThread.Clock.Throttling = false;
-            }
-            else if (throttlingBeforePacing is bool throttling)
+            if (pacing == null && throttlingBeforePacing is bool throttling)
             {
                 DrawThread.Clock.Throttling = throttling;
                 throttlingBeforePacing = null;
@@ -583,7 +577,14 @@ namespace osu.Framework.Platform
 
             using (drawMonitor.BeginCollecting(PerformanceCollectionType.Sleep))
             {
-                pacing?.WaitForNextFrame(MaximumDrawHz, executionMode.Value == ExecutionMode.MultiThreaded);
+                if (pacing != null)
+                {
+                    bool paced = pacing.WaitForNextFrame(MaximumDrawHz, executionMode.Value == ExecutionMode.MultiThreaded);
+
+                    // The pacing sleeps until a paced frame should start, so the frame limiter must not sleep as well.
+                    throttlingBeforePacing ??= DrawThread.Clock.Throttling;
+                    DrawThread.Clock.Throttling = throttlingBeforePacing.Value && !paced;
+                }
 
                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
                 // Without this, the wait handle, internally used in the Veldrid-side implementation of `WaitUntilNextFrameReady()`,

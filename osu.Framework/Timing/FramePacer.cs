@@ -360,6 +360,11 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
+        /// Whether <see cref="NextFrameStart"/> planned the current frame. When it did not, the frame limiter must limit the frame rate.
+        /// </summary>
+        public bool NextIsPaced => planned != null;
+
+        /// <summary>
         /// Whether the frame planned by <see cref="NextFrameStart"/> is the last one for its vblank, so that it is the one to be shown.
         /// </summary>
         public bool NextIsPrimary => planned?.Primary == true;

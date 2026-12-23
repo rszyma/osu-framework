@@ -99,10 +99,11 @@ namespace osu.Framework.Platform.Linux.Wayland
 
         /// <summary>
         /// Sleeps until the next frame should start drawing.
+        /// Returns whether the frame is paced. If not, the frame limiter must limit the frame rate.
         /// </summary>
         /// <param name="maximumRate">The highest draw rate the frame limiter allows, in frames per second.</param>
         /// <param name="updateRunsInParallel">Whether update frames run on their own thread, so that one can finish during the sleep.</param>
-        public void WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+        public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
         {
             pacer.MaximumRate = maximumRate;
 
@@ -134,6 +135,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 sleepUntil(start);
 
             pacer.BeginFrame(Now());
+            return pacer.NextIsPaced;
         }
 
         /// <summary>
