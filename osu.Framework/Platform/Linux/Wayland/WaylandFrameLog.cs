@@ -23,12 +23,12 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// The first line has the format <c>version</c>, the <c>pid</c>, the <c>unit</c> of the times, and the same moment
     /// as <c>monotonic</c> and as <c>unix</c> time.
     ///
-    /// About every second while frames are paced, a line follows with
+    /// From the first paced frame on, a line follows about every second while the game draws, with
     /// <list type="bullet">
     /// <item><c>time</c>: when the line was closed.</item>
     /// <item><c>made</c>, <c>discarded</c>: how many frames were swapped, and how many the compositor reported as never shown, since the line before.</item>
     /// <item><c>dropped</c>: how many shown frames and presses are missing in the log, as they did not fit in its buffers.</item>
-    /// <item><c>frames</c>: the shown frames, in the order they were shown. <c>update</c> and <c>update_end</c>: its update frame started and finished.
+    /// <item><c>frames</c>: the shown frames, in the order they were shown. None from when frames were not paced, such as while the window was not focused. <c>update</c> and <c>update_end</c>: its update frame started and finished.
     /// <c>draw</c>: the frame pacing let the draw thread start (it can still wait for an update frame then).
     /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
     /// <c>shown</c>: the presentation time exactly as the compositor sent it.
@@ -146,7 +146,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 if (states.Count > 0 && states[^1].State == state)
                     return;
 
-                // Lines are only closed while frames are paced.
+                // No line is closed before the first paced frame.
                 if (states.Count == max_states)
                     states.RemoveAt(0);
 

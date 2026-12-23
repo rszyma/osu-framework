@@ -121,16 +121,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             pacer.MaximumRate = maximumRate;
 
-            if (readyWatcher != null)
-            {
-                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
-                {
-                    pacer.FrameReady(frame, ready);
-                    frameLog?.GpuFinished(frame, ready);
-                }
-            }
-
-            feedback.DispatchPending();
+            takeReports();
 
             long now = Now();
             logStatistics(now);
@@ -156,6 +147,36 @@ namespace osu.Framework.Platform.Linux.Wayland
             pacer.BeginFrame(started);
             frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan);
             return pacer.NextIsPaced;
+        }
+
+        /// <summary>
+        /// Call on the draw thread for each frame which is not paced, such as while the window is not focused.
+        /// Without it, the log would only get the last paced frames once frames are paced again.
+        /// </summary>
+        public void FrameNotPaced()
+        {
+            if (frameLog == null)
+                return;
+
+            takeReports();
+            frameLog.CloseLineIfDue(Now());
+        }
+
+        /// <summary>
+        /// Takes what the GPU and the compositor reported about earlier frames.
+        /// </summary>
+        private void takeReports()
+        {
+            if (readyWatcher != null)
+            {
+                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
+                {
+                    pacer.FrameReady(frame, ready);
+                    frameLog?.GpuFinished(frame, ready);
+                }
+            }
+
+            feedback.DispatchPending();
         }
 
         /// <summary>

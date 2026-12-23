@@ -566,6 +566,9 @@ namespace osu.Framework.Platform
             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
             var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
 
+            if (willDraw && pacing == null)
+                framePacing?.FrameNotPaced();
+
             if (pacing == null && throttlingBeforePacing is bool throttling)
             {
                 DrawThread.Clock.Throttling = throttling;
