@@ -475,6 +475,9 @@ namespace osu.Framework.Platform
 
             frameCount++;
 
+            var pacing = framePacing;
+            long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
+
             if (Window == null)
             {
                 var windowedSize = Config.Get<Size>(FrameworkSetting.WindowedSize);
@@ -492,7 +495,10 @@ namespace osu.Framework.Platform
             Root.UpdateSubTreeMasking();
 
             using (var buffer = drawRoots.GetForWrite())
+            {
                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
+                pacing?.UpdateFrameFinished(buffer.Index, frameStarted);
+            }
 
             if (wakeDrawThreadForUpdateFrames)
                 DrawThread?.Clock.Wake();
@@ -509,7 +515,11 @@ namespace osu.Framework.Platform
         /// </remarks>
         private static readonly bool frame_pacing_enabled = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING") != "0";
 
-        private WaylandFramePacing framePacing;
+        /// <summary>
+        /// Created on the draw thread, also used by the update thread.
+        /// </summary>
+        private volatile WaylandFramePacing framePacing;
+
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 
@@ -526,7 +536,7 @@ namespace osu.Framework.Platform
                 framePacingCreated = true;
 
                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle);
+                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake());
 
                 Logger.Log(framePacing != null
                     ? "Pacing draw frames to the display with Wayland presentation feedback."
@@ -573,7 +583,7 @@ namespace osu.Framework.Platform
 
             using (drawMonitor.BeginCollecting(PerformanceCollectionType.Sleep))
             {
-                pacing?.WaitForNextFrame(MaximumDrawHz);
+                pacing?.WaitForNextFrame(MaximumDrawHz, executionMode.Value == ExecutionMode.MultiThreaded);
 
                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.
                 // Without this, the wait handle, internally used in the Veldrid-side implementation of `WaitUntilNextFrameReady()`,
@@ -588,6 +598,8 @@ namespace osu.Framework.Platform
 
             if (buffer == null)
                 return;
+
+            pacing?.UpdateFrameTaken(buffer.Index);
 
             Debug.Assert(buffer.Object != null);
 
