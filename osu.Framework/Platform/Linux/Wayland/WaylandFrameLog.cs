@@ -3,11 +3,13 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
 using osu.Framework.Logging;
+using osu.Framework.Timing;
 
 namespace osu.Framework.Platform.Linux.Wayland
 {
@@ -31,8 +33,13 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
     /// <c>shown</c>: the presentation time exactly as the compositor sent it.
     /// <c>primary</c>: whether it was planned as the frame to be shown (true) or as a backup (false), or null when it was not paced.</item>
+    /// <item><c>late</c>: the frames planned to be shown which never were, as they were too late and a newer one replaced them.
+    /// Besides the steps above, <c>planned</c>: when the draw thread was to start, <c>target</c>: when the GPU was to be finished,
+    /// <c>vblank</c>: when the frame was to be shown.</item>
     /// <item><c>presses</c>: the button presses. <c>arrived</c>: the input handler received it. <c>update</c>: the update frame which handled it started.
     /// The first shown frame whose <c>update</c> is not earlier shows its effect, and can be in a later line.</item>
+    /// <item><c>states</c>: what the game did, as it reported with <see cref="GameHost.LogGameState"/>, and <c>since</c> when.
+    /// The first one can be from before the line. Empty when the game reports nothing.</item>
     /// </list>
     ///
     /// The draw and update threads only fill preallocated buffers. Another thread formats and writes them.
@@ -49,7 +56,9 @@ namespace osu.Framework.Platform.Linux.Wayland
         internal const int MAX_FRAMES_PER_LINE = 2048;
 
         private const int max_frames_in_flight = 256;
+        private const int max_late_frames = 512;
         private const int max_presses = 256;
+        private const int max_states = 64;
 
         private readonly string path;
         private readonly Thread thread;
@@ -75,6 +84,11 @@ namespace osu.Framework.Platform.Linux.Wayland
         private int pressesTaken;
         private int pressesDropped;
         private long updateFrameStart;
+
+        /// <summary>
+        /// The states since the last line was closed, after the one which the game was in then. Also the lock for itself.
+        /// </summary>
+        private readonly List<GameState> states = new List<GameState>(max_states);
 
         private WaylandFrameLog(string path)
         {
@@ -123,13 +137,31 @@ namespace osu.Framework.Platform.Linux.Wayland
             Volatile.Write(ref pressesAdded, added + 1);
         }
 
+        /// <param name="since">When the game started to do this.</param>
+        /// <param name="state">What it does.</param>
+        public void StateChanged(long since, string state)
+        {
+            lock (states)
+            {
+                if (states.Count > 0 && states[^1].State == state)
+                    return;
+
+                // Lines are only closed while frames are paced.
+                if (states.Count == max_states)
+                    states.RemoveAt(0);
+
+                states.Add(new GameState { Since = since, State = state });
+            }
+        }
+
         #endregion
 
         #region Draw thread
 
         /// <param name="time">When the frame started.</param>
         /// <param name="primary">Whether the frame is planned to be the one shown, or null when it is not paced.</param>
-        public void DrawStarted(long time, bool? primary) => drawing = new Frame { Draw = time, Primary = primary };
+        /// <param name="plan">What the frame pacing planned for the frame.</param>
+        public void DrawStarted(long time, bool? primary, FramePlan plan = default) => drawing = new Frame { Draw = time, Primary = primary, Plan = plan };
 
         /// <summary>
         /// The current frame draws the update frame which ran at this time (0 when unknown).
@@ -187,7 +219,27 @@ namespace osu.Framework.Platform.Linux.Wayland
             pending = default;
         }
 
-        public void Discarded(ulong frame) => lines[currentLine].Discarded++;
+        public void Discarded(ulong frame)
+        {
+            var line = lines[currentLine];
+            line.Discarded++;
+
+            ref var pending = ref inFlight[frame % max_frames_in_flight];
+
+            if (pending.Swap <= 0 || pending.Number != frame)
+                return;
+
+            // Backups are discarded all the time.
+            if (pending.Primary == true)
+            {
+                if (line.LateCount < max_late_frames)
+                    line.Late[line.LateCount++] = pending;
+                else
+                    line.Dropped++;
+            }
+
+            pending = default;
+        }
 
         /// <summary>
         /// Hands the frames shown so far to the writing thread, about once per second.
@@ -239,6 +291,14 @@ namespace osu.Framework.Platform.Linux.Wayland
                 line.Presses[line.PressCount++] = presses[taken++ % max_presses];
 
             Volatile.Write(ref pressesTaken, taken);
+
+            lock (states)
+            {
+                line.States.AddRange(states);
+
+                if (states.Count > 1)
+                    states.RemoveRange(0, states.Count - 1);
+            }
         }
 
         #endregion
@@ -326,11 +386,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             foreach (ref readonly var frame in line.Frames.AsSpan(0, line.FrameCount))
             {
                 json.WriteStartObject();
-                writeTime(json, "update", frame.Update);
-                writeTime(json, "update_end", frame.UpdateEnd);
-                writeTime(json, "draw", frame.Draw);
-                writeTime(json, "swap", frame.Swap);
-                writeTime(json, "gpu", frame.Gpu);
+                writeSteps(json, frame);
                 writeTime(json, "shown", frame.Shown);
 
                 if (frame.Primary is bool primary)
@@ -338,6 +394,19 @@ namespace osu.Framework.Platform.Linux.Wayland
                 else
                     json.WriteNull("primary");
 
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
+            json.WriteStartArray("late");
+
+            foreach (ref readonly var frame in line.Late.AsSpan(0, line.LateCount))
+            {
+                json.WriteStartObject();
+                writeSteps(json, frame);
+                writeTime(json, "planned", frame.Plan.Start);
+                writeTime(json, "target", frame.Plan.Target);
+                writeTime(json, "vblank", frame.Plan.Vblank);
                 json.WriteEndObject();
             }
 
@@ -353,7 +422,27 @@ namespace osu.Framework.Platform.Linux.Wayland
             }
 
             json.WriteEndArray();
+            json.WriteStartArray("states");
+
+            foreach (var state in line.States)
+            {
+                json.WriteStartObject();
+                writeTime(json, "since", state.Since);
+                json.WriteString("state", state.State);
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
             json.WriteEndObject();
+        }
+
+        private static void writeSteps(Utf8JsonWriter json, in Frame frame)
+        {
+            writeTime(json, "update", frame.Update);
+            writeTime(json, "update_end", frame.UpdateEnd);
+            writeTime(json, "draw", frame.Draw);
+            writeTime(json, "swap", frame.Swap);
+            writeTime(json, "gpu", frame.Gpu);
         }
 
         private static void writeTime(Utf8JsonWriter json, string name, long time)
@@ -390,6 +479,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             public ulong Number;
             public long Update, UpdateEnd, Draw, Swap, Gpu, Shown;
             public bool? Primary;
+            public FramePlan Plan;
         }
 
         private struct Press
@@ -397,15 +487,27 @@ namespace osu.Framework.Platform.Linux.Wayland
             public long Arrived, Update;
         }
 
+        private struct GameState
+        {
+            public long Since;
+            public string State;
+        }
+
         private sealed class Line
         {
             public readonly Frame[] Frames = new Frame[MAX_FRAMES_PER_LINE];
+            public readonly Frame[] Late = new Frame[max_late_frames];
             public readonly Press[] Presses = new Press[max_presses];
+            public readonly List<GameState> States = new List<GameState>(max_states);
 
             public long Time;
-            public int Made, Discarded, Dropped, FrameCount, PressCount;
+            public int Made, Discarded, Dropped, FrameCount, LateCount, PressCount;
 
-            public void Clear() => Made = Discarded = Dropped = FrameCount = PressCount = 0;
+            public void Clear()
+            {
+                Made = Discarded = Dropped = FrameCount = LateCount = PressCount = 0;
+                States.Clear();
+            }
         }
     }
 }

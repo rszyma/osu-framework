@@ -12,6 +12,7 @@ using NUnit.Framework;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Framework.Platform.Linux.Wayland;
+using osu.Framework.Timing;
 
 namespace osu.Framework.Tests.Platform
 {
@@ -232,6 +233,80 @@ namespace osu.Framework.Tests.Platform
         }
 
         [Test]
+        public void TestLateFrames()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                draw(log, 0, start, true, plan: new FramePlan(start + 25, start + 55, start + 90));
+                log.GpuFinished(0, start + 60);
+                draw(log, 1, start + 100, false);
+                draw(log, 2, start + 200, null);
+                draw(log, 3, start + 300, true);
+
+                log.Presented(3, start + 370, refresh, true);
+                log.Discarded(0);
+                // A backup, and a frame which was not paced.
+                log.Discarded(1);
+                log.Discarded(2);
+                closeLine(log, start + second, 2);
+            }
+
+            var lines = readLines();
+
+            assertCounts(lines[1], 4, 3, 0);
+            Assert.That(lines[1]["late"]!.Single().ToString(Newtonsoft.Json.Formatting.None), Is.EqualTo(
+                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},"
+                + $"\"planned\":{start + 25},\"target\":{start + 55},\"vblank\":{start + 90}}}"));
+            Assert.That(lines[2]["late"], Is.Empty);
+        }
+
+        [Test]
+        public void TestGameStates()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                closeLine(log, start + second, 2);
+
+                log.StateChanged(start + second + 1, "menu");
+                log.StateChanged(start + second + 2, "menu");
+                log.StateChanged(start + second + 3, "playing");
+                closeLine(log, start + 2 * second, 3);
+                closeLine(log, start + 3 * second, 4);
+
+                log.StateChanged(start + 3 * second + 1, "paused");
+            }
+
+            Assert.That(readLines().Skip(1).Select(line => string.Join(' ', line["states"]!.Select(s => $"{(long)s["since"]! - start}:{s["state"]}"))), Is.EqualTo(new[]
+            {
+                "",
+                $"{second + 1}:menu {second + 3}:playing",
+                // Each line tells the state in which it starts.
+                $"{second + 3}:playing",
+                $"{second + 3}:playing {3 * second + 1}:paused",
+            }));
+        }
+
+        [Test]
+        public void TestManyGameStatesWithoutPacing()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                for (int i = 0; i < 1000; i++)
+                    log.StateChanged(start + i, i % 2 == 0 ? "menu" : "playing");
+            }
+
+            var states = readLines()[1]["states"]!;
+
+            Assert.That(states.Count(), Is.LessThan(100));
+            Assert.That((long)states.Last()["since"]!, Is.EqualTo(start + 999));
+        }
+
+        [Test]
         public void TestCountsWhatDoesNotFit()
         {
             const int extra = 5;
@@ -355,7 +430,12 @@ namespace osu.Framework.Tests.Platform
                     log.PressHandled(time);
                     draw(log, (ulong)i, time, true);
                     log.GpuFinished((ulong)i, time + 60);
-                    log.Presented((ulong)i, time + 70, refresh, true);
+                    log.StateChanged(time, i % 500 < 250 ? "menu" : "playing");
+
+                    if (i % 10 == 0)
+                        log.Discarded((ulong)i);
+                    else
+                        log.Presented((ulong)i, time + 70, refresh, true);
                 }
             }
         }
@@ -381,9 +461,9 @@ namespace osu.Framework.Tests.Platform
             return WaylandFrameLog.Create()!;
         }
 
-        private static void draw(WaylandFrameLog log, ulong frame, long time, bool? primary, bool updateKnown = true)
+        private static void draw(WaylandFrameLog log, ulong frame, long time, bool? primary, bool updateKnown = true, FramePlan plan = default)
         {
-            log.DrawStarted(time + 30, primary);
+            log.DrawStarted(time + 30, primary, plan);
             log.UpdateFrameTaken(updateKnown ? time + 10 : 0, updateKnown ? time + 20 : 0);
             log.SwapCalled(frame, time + 50);
         }

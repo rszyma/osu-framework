@@ -523,6 +523,16 @@ namespace osu.Framework.Platform
 
         private WaylandFrameLog frameLog;
 
+        /// <summary>
+        /// Writes to the frame log what the game does from now on, such as "menu" or "playing", so that tools can tell these apart.
+        /// Does nothing without a frame log (OSU_FRAMEWORK_FRAME_LOG, only on Linux).
+        /// </summary>
+        public void LogGameState(string state)
+        {
+            if (frameLog != null)
+                frameLog.StateChanged(WaylandFramePacing.Now(), state);
+        }
+
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 

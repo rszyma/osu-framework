@@ -154,7 +154,7 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             long started = Now();
             pacer.BeginFrame(started);
-            frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null);
+            frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan);
             return pacer.NextIsPaced;
         }
 
