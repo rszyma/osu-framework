@@ -18,7 +18,7 @@ namespace osu.Framework.Tests.Input
         public void TestWithoutDelay()
         {
             int wakes = 0;
-            var queue = new PendingInputQueue { ButtonInputEnqueued = () => wakes++ };
+            var queue = new PendingInputQueue { ButtonInputEnqueued = _ => wakes++ };
             var press = new KeyboardKeyInput(Key.Z, true);
 
             Assert.That(queue.TryDequeue(out _), Is.False);
@@ -50,6 +50,22 @@ namespace osu.Framework.Tests.Input
             Assert.That(Stopwatch.GetElapsedTime(start), Is.GreaterThanOrEqualTo(delay));
             Assert.That(dequeue(queue), Is.SameAs(release));
             Assert.That(queue.IsEmpty, Is.True);
+        }
+
+        [Test]
+        public void TestDelayedInputCanBeDequeuedAtTheReportedTime()
+        {
+            var delay = TimeSpan.FromMilliseconds(50);
+            long dueTime = 0;
+            var queue = new PendingInputQueue { Delay = delay, ButtonInputEnqueued = time => dueTime = time };
+
+            long start = Stopwatch.GetTimestamp();
+            queue.Enqueue(new KeyboardKeyInput(Key.Z, true));
+
+            Assert.That(Stopwatch.GetElapsedTime(start, dueTime), Is.GreaterThanOrEqualTo(delay));
+
+            SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() >= dueTime);
+            Assert.That(queue.TryDequeue(out _), Is.True);
         }
 
         private static IInput? dequeue(PendingInputQueue queue)

@@ -60,8 +60,9 @@ namespace osu.Framework.Input.Handlers
 
         /// <summary>
         /// Invoked after this handler received a button input (such as a key or a mouse button), on the thread which received it.
+        /// Receives the <see cref="System.Diagnostics.Stopwatch"/> timestamp from which on <see cref="CollectPendingInputs"/> returns the input.
         /// </summary>
-        internal Action ButtonInputReceived
+        internal Action<long> ButtonInputReceived
         {
             set => PendingInputs.ButtonInputEnqueued = value;
         }

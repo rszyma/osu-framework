@@ -14,7 +14,7 @@ namespace osu.Framework.Input.Handlers
     /// </summary>
     public class PendingInputQueue
     {
-        private readonly ConcurrentQueue<(IInput input, long enqueueTime)> queue = new ConcurrentQueue<(IInput input, long enqueueTime)>();
+        private readonly ConcurrentQueue<(IInput input, long dueTime)> queue = new ConcurrentQueue<(IInput input, long dueTime)>();
 
         /// <summary>
         /// The least time between enqueueing an input and dequeueing it.
@@ -23,9 +23,9 @@ namespace osu.Framework.Input.Handlers
 
         /// <summary>
         /// Invoked after a button input (such as a key or a mouse button) is enqueued, on the thread which enqueued it.
-        /// Not invoked with a <see cref="Delay"/>, as the input cannot be dequeued yet.
+        /// Receives the <see cref="Stopwatch"/> timestamp from which on the input can be dequeued.
         /// </summary>
-        internal Action? ButtonInputEnqueued;
+        internal Action<long>? ButtonInputEnqueued;
 
         public int Count => queue.Count;
 
@@ -33,15 +33,17 @@ namespace osu.Framework.Input.Handlers
 
         public void Enqueue(IInput input)
         {
-            queue.Enqueue((input, Stopwatch.GetTimestamp()));
+            long dueTime = Stopwatch.GetTimestamp() + (long)(Delay.TotalSeconds * Stopwatch.Frequency);
 
-            if (input is IButtonInput && Delay == TimeSpan.Zero)
-                ButtonInputEnqueued?.Invoke();
+            queue.Enqueue((input, dueTime));
+
+            if (input is IButtonInput)
+                ButtonInputEnqueued?.Invoke(dueTime);
         }
 
         public bool TryDequeue([MaybeNullWhen(false)] out IInput input)
         {
-            if (Delay > TimeSpan.Zero && (!queue.TryPeek(out var next) || Stopwatch.GetElapsedTime(next.enqueueTime) < Delay))
+            if (Delay > TimeSpan.Zero && (!queue.TryPeek(out var next) || Stopwatch.GetTimestamp() < next.dueTime))
             {
                 input = null;
                 return false;
