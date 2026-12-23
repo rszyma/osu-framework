@@ -477,6 +477,7 @@ namespace osu.Framework.Platform
 
             var pacing = framePacing;
             long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
+            frameLog?.UpdateFrameStarted(frameStarted);
 
             if (Window == null)
             {
@@ -520,6 +521,18 @@ namespace osu.Framework.Platform
         /// </summary>
         private volatile WaylandFramePacing framePacing;
 
+        private WaylandFrameLog frameLog;
+
+        /// <summary>
+        /// Writes to the frame log what the game does from now on, such as "menu" or "playing", so that tools can tell these apart.
+        /// Does nothing without a frame log (OSU_FRAMEWORK_FRAME_LOG, only on Linux).
+        /// </summary>
+        public void LogGameState(string state)
+        {
+            if (frameLog != null)
+                frameLog.StateChanged(WaylandFramePacing.Now(), state);
+        }
+
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 
@@ -536,7 +549,7 @@ namespace osu.Framework.Platform
                 framePacingCreated = true;
 
                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake());
+                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
 
                 Logger.Log(framePacing != null
                     ? "Pacing draw frames to the display with Wayland presentation feedback."
@@ -552,6 +565,9 @@ namespace osu.Framework.Platform
 
             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
             var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
+
+            if (willDraw && pacing == null)
+                framePacing?.FrameNotPaced();
 
             if (pacing == null && throttlingBeforePacing is bool throttling)
             {
@@ -846,6 +862,16 @@ namespace osu.Framework.Platform
 
                     foreach (var handler in AvailableInputHandlers)
                         handler.ButtonInputReceived = updateSleep.WakeAt;
+                }
+
+                if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
+                {
+                    frameLog = log;
+                    AudioThread.SampleFirstPlayed = log.SamplePlayed;
+                    AudioThread.SampleStartLog = log;
+
+                    foreach (var handler in AvailableInputHandlers)
+                        handler.ButtonPressCollected = log.PressHandled;
                 }
 
                 initialiseInputHandlers();
@@ -1574,6 +1600,12 @@ namespace osu.Framework.Platform
             DebugConfig?.Dispose();
 
             Window?.Dispose();
+
+            if (frameLog != null)
+            {
+                AudioThread.SampleStartLog = null;
+                frameLog.Dispose();
+            }
 
             LoadingComponentsLogger.LogAndFlush();
             Logger.FlushForShutdown();

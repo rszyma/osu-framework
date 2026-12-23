@@ -34,6 +34,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         private readonly WaylandPresentationFeedback feedback;
         private readonly EglFrameReadyWatcher? readyWatcher;
         private readonly FramePacer pacer;
+        private readonly WaylandFrameLog? frameLog;
 
         private readonly Action<ulong, long> onDeadline;
 
@@ -49,12 +50,23 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// </summary>
         private readonly long[] updateFrameStarts = new long[TripleBuffer<DrawNode>.BUFFER_COUNT];
 
+        /// <summary>
+        /// When the update frame in each buffer finished. Only read for <see cref="frameLog"/>.
+        /// </summary>
+        private readonly long[] updateFrameEnds = new long[TripleBuffer<DrawNode>.BUFFER_COUNT];
+
+        /// <summary>
+        /// What the update thread did during the update frame in each buffer. Only filled for <see cref="frameLog"/>.
+        /// </summary>
+        private readonly ThreadTimes?[] updateThreadTimes = new ThreadTimes?[TripleBuffer<DrawNode>.BUFFER_COUNT];
+
         private ulong swappingFrame;
         private long lastLog = -1;
 
-        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread)
+        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
         {
             this.wakeUpdateThread = wakeUpdateThread;
+            this.frameLog = frameLog;
 
             if (Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
                 updateWaker = new UpdateFrameWaker();
@@ -72,6 +84,12 @@ namespace osu.Framework.Platform.Linux.Wayland
             feedback.Presented += pacer.Presented;
             feedback.Discarded += pacer.Discarded;
             feedback.DeadlineReported += onDeadline;
+
+            if (frameLog != null)
+            {
+                feedback.Presented += frameLog.Presented;
+                feedback.Discarded += frameLog.Discarded;
+            }
         }
 
         /// <summary>
@@ -80,7 +98,8 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// <param name="display">The Wayland display.</param>
         /// <param name="surface">The Wayland surface of the window.</param>
         /// <param name="wakeUpdateThread">Ends the sleep of the update thread, so that it starts an update frame at once.</param>
-        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread)
+        /// <param name="frameLog">Receives the steps of each frame, if any.</param>
+        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
         {
             // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
             bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
@@ -94,7 +113,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             if (readyWatcher == null)
                 Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
 
-            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread);
+            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread, frameLog);
         }
 
         /// <summary>
@@ -107,18 +126,14 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             pacer.MaximumRate = maximumRate;
 
-            if (readyWatcher != null)
-            {
-                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
-                    pacer.FrameReady(frame, ready);
-            }
-
-            feedback.DispatchPending();
+            takeReports();
 
             long now = Now();
             logStatistics(now);
+            frameLog?.CloseLineIfDue(now);
 
             long start = pacer.NextFrameStart(now);
+            var beforeSleep = frameLog != null ? ThreadTimes.Read() : null;
 
             // Only for the frame which is shown. The backups before it are rarely shown, and an update frame for each costs much more CPU time.
             if (updateWaker != null && updateRunsInParallel && pacer.NextIsPrimary)
@@ -134,8 +149,40 @@ namespace osu.Framework.Platform.Linux.Wayland
             if (start > now)
                 sleepUntil(start);
 
-            pacer.BeginFrame(Now());
+            long started = Now();
+            pacer.BeginFrame(started);
+            frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
             return pacer.NextIsPaced;
+        }
+
+        /// <summary>
+        /// Call on the draw thread for each frame which is not paced, such as while the window is not focused.
+        /// Without it, the log would only get the last paced frames once frames are paced again.
+        /// </summary>
+        public void FrameNotPaced()
+        {
+            if (frameLog == null)
+                return;
+
+            takeReports();
+            frameLog.CloseLineIfDue(Now());
+        }
+
+        /// <summary>
+        /// Takes what the GPU and the compositor reported about earlier frames.
+        /// </summary>
+        private void takeReports()
+        {
+            if (readyWatcher != null)
+            {
+                while (readyWatcher.TryGetFinished(out ulong frame, out long ready))
+                {
+                    pacer.FrameReady(frame, ready);
+                    frameLog?.GpuFinished(frame, ready);
+                }
+            }
+
+            feedback.DispatchPending();
         }
 
         /// <summary>
@@ -146,7 +193,14 @@ namespace osu.Framework.Platform.Linux.Wayland
         public void UpdateFrameFinished(int buffer, long started)
         {
             updateFrameStarts[buffer] = started;
-            updateWaker?.FrameFinished(started, Now());
+
+            if (updateWaker == null && frameLog == null)
+                return;
+
+            long now = Now();
+            updateFrameEnds[buffer] = now;
+            updateThreadTimes[buffer] = frameLog?.UpdateThreadTimes();
+            updateWaker?.FrameFinished(started, now);
         }
 
         /// <summary>
@@ -156,6 +210,8 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             if (pacer.NextIsPrimary && updateFrameStarts[buffer] > 0)
                 pacer.Statistics.RecordUpdateAge(Now() - updateFrameStarts[buffer]);
+
+            frameLog?.UpdateFrameTaken(updateFrameStarts[buffer], updateFrameEnds[buffer], updateThreadTimes[buffer]);
         }
 
         /// <summary>
@@ -166,6 +222,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             swappingFrame = pacer.BeforeSwap();
             feedback.RequestFeedback(swappingFrame);
             readyWatcher?.Watch(swappingFrame);
+            frameLog?.SwapCalled(swappingFrame, Now(), ThreadTimes.Read());
         }
 
         /// <summary>
@@ -239,6 +296,13 @@ namespace osu.Framework.Platform.Linux.Wayland
             feedback.Presented -= pacer.Presented;
             feedback.Discarded -= pacer.Discarded;
             feedback.DeadlineReported -= onDeadline;
+
+            if (frameLog != null)
+            {
+                feedback.Presented -= frameLog.Presented;
+                feedback.Discarded -= frameLog.Discarded;
+            }
+
             feedback.Dispose();
             readyWatcher?.Dispose();
         }

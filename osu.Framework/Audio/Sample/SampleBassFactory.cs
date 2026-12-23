@@ -1,8 +1,10 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 using ManagedBass;
 using osu.Framework.Allocation;
 using osu.Framework.Audio.Mixing.Bass;
@@ -16,6 +18,11 @@ namespace osu.Framework.Audio.Sample
     /// </summary>
     internal class SampleBassFactory : AudioCollectionManager<AdjustableAudioComponent>
     {
+        /// <summary>
+        /// Longer samples are not measured, as this copies all of their data. In milliseconds.
+        /// </summary>
+        private const double longest_measured = 5000;
+
         /// <summary>
         /// A name identifying the sample to be created by this factory.
         /// </summary>
@@ -32,7 +39,17 @@ namespace osu.Framework.Audio.Sample
         /// </summary>
         internal readonly Bindable<int> PlaybackConcurrency = new Bindable<int>(Sample.DEFAULT_CONCURRENCY);
 
+        /// <summary>
+        /// Called when the sample is played for the first time. When null, its onset is not measured.
+        /// </summary>
+        internal Action<string, SampleOnset>? FirstPlayed { get; init; }
+
         private readonly BassAudioMixer mixer;
+
+        /// <summary>
+        /// Null until it is measured, and after <see cref="FirstPlayed"/> was called.
+        /// </summary>
+        private Tuple<SampleOnset>? onset;
 
         private NativeMemoryTracker.NativeMemoryLease? memoryLease;
         private byte[]? data;
@@ -95,6 +112,9 @@ namespace osu.Framework.Audio.Sample
 
             Length = Bass.ChannelBytes2Seconds(SampleId, Bass.ChannelGetLength(SampleId)) * 1000;
             memoryLease = NativeMemoryTracker.AddMemory(this, dataLength);
+
+            if (FirstPlayed != null && Length < longest_measured && SampleOnset.Measure(SampleId) is SampleOnset measured)
+                onset = Tuple.Create(measured);
         }
 
         public Sample CreateSample() => new SampleBass(this, mixer) { OnPlay = onPlay };
@@ -102,6 +122,9 @@ namespace osu.Framework.Audio.Sample
         private void onPlay(Sample sample)
         {
             AddItem(sample);
+
+            if (onset != null && Interlocked.Exchange(ref onset, null) is Tuple<SampleOnset> measured)
+                FirstPlayed?.Invoke(Name, measured.Item1);
         }
 
         ~SampleBassFactory()

@@ -423,6 +423,11 @@ namespace osu.Framework.Timing
         public bool NextIsPrimary => planned?.Primary == true;
 
         /// <summary>
+        /// The plan for the next frame, all 0 when it is not paced.
+        /// </summary>
+        public FramePlan NextPlan => planned == null ? default : new FramePlan(planned.PlannedStart, planned.Target, planned.Vblank);
+
+        /// <summary>
         /// The frame started drawing at <paramref name="now"/>.
         /// </summary>
         public void BeginFrame(long now) => frameStart = now;
@@ -1056,6 +1061,11 @@ namespace osu.Framework.Timing
     /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), its draw time
     /// from its actual start, and how late it started.
     /// </summary>
+    /// <param name="Start">When the draw thread should start.</param>
+    /// <param name="Target">When the frame should be ready.</param>
+    /// <param name="Vblank">When the frame should be shown.</param>
+    internal readonly record struct FramePlan(long Start, long Target, long Vblank);
+
     internal readonly record struct PacerMiss(long Spare, long DrawTime, long StartedLate);
 
     internal struct PacerStatistics

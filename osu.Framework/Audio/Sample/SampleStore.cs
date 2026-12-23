@@ -25,6 +25,11 @@ namespace osu.Framework.Audio.Sample
 
         public int PlaybackConcurrency { get; set; } = Sample.DEFAULT_CONCURRENCY;
 
+        /// <summary>
+        /// Called when a sample of this store is played for the first time.
+        /// </summary>
+        internal Action<string, SampleOnset> SampleFirstPlayed { get; init; }
+
         internal SampleStore([NotNull] IResourceStore<byte[]> store, [NotNull] AudioMixer mixer)
         {
             this.store = new ResourceStore<byte[]>(store);
@@ -49,7 +54,7 @@ namespace osu.Framework.Audio.Sample
                     this.LogIfNonBackgroundThread(name);
 
                     byte[] data = store.Get(name);
-                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer) { PlaybackConcurrency = { Value = PlaybackConcurrency } };
+                    factory = factories[name] = data == null ? null : new SampleBassFactory(data, name, (BassAudioMixer)mixer) { PlaybackConcurrency = { Value = PlaybackConcurrency }, FirstPlayed = SampleFirstPlayed };
 
                     if (factory != null)
                         AddItem(factory);

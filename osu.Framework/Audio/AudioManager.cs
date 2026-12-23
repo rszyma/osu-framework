@@ -216,7 +216,7 @@ namespace osu.Framework.Audio
 
             globalSampleStore = new Lazy<SampleStore>(() =>
             {
-                var store = new SampleStore(sampleStore, SampleMixer);
+                var store = new SampleStore(sampleStore, SampleMixer) { SampleFirstPlayed = thread.SampleFirstPlayed };
                 AddItem(store);
                 store.AddAdjustment(AdjustableProperty.Volume, VolumeSample);
                 return store;
@@ -322,7 +322,7 @@ namespace osu.Framework.Audio
         /// <param name="applyGlobalAdjustments">Whether the game-wide effect volume adjustment (and any other adjustments applied to <see cref="Samples"/>) should be applied to samples retrieved from the resultant store.</param>
         public ISampleStore GetSampleStore(IResourceStore<byte[]> store = null, AudioMixer mixer = null, bool applyGlobalAdjustments = true)
         {
-            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer);
+            SampleStore sm = new SampleStore(store ?? sampleByteStore, mixer ?? SampleMixer) { SampleFirstPlayed = thread.SampleFirstPlayed };
             if (applyGlobalAdjustments)
                 globalSampleStore.Value.AddItem(sm);
             else

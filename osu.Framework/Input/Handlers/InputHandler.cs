@@ -67,6 +67,15 @@ namespace osu.Framework.Input.Handlers
             set => PendingInputs.ButtonInputEnqueued = value;
         }
 
+        /// <summary>
+        /// Invoked when <see cref="CollectPendingInputs"/> collects a button press, on the thread which collects it.
+        /// Receives the <see cref="System.Diagnostics.Stopwatch"/> timestamp at which this handler received the press.
+        /// </summary>
+        internal Action<long> ButtonPressCollected
+        {
+            set => PendingInputs.ButtonPressDequeued = value;
+        }
+
         private readonly Lock pendingInputsRetrievalLock = new Lock();
 
         /// <summary>

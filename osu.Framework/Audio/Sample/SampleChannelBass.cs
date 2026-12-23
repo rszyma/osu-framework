@@ -2,6 +2,8 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Diagnostics;
+using System.Threading;
 using ManagedBass;
 using osu.Framework.Audio.Mixing.Bass;
 using osu.Framework.Audio.Track;
@@ -47,6 +49,13 @@ namespace osu.Framework.Audio.Sample
         /// </summary>
         private volatile bool enqueuedPlaybackStart;
 
+        /// <summary>
+        /// The update frame which played this channel last, for <see cref="AudioThread.SampleStartLog"/>. 0 when unknown.
+        /// </summary>
+        private long playedInUpdateFrame;
+
+        private long playedAt;
+
         public override bool Looping
         {
             get => base.Looping;
@@ -81,8 +90,15 @@ namespace osu.Framework.Audio.Sample
 
             playAction = () =>
             {
+                long updateFrame = Interlocked.Exchange(ref playedInUpdateFrame, 0);
+
                 if (playInternal())
+                {
                     playing = true;
+
+                    if (updateFrame > 0)
+                        AudioThread.SampleStartLog?.SampleStarted(updateFrame, Volatile.Read(ref playedAt));
+                }
 
                 enqueuedPlaybackStart = false;
             };
@@ -157,6 +173,12 @@ namespace osu.Framework.Audio.Sample
 
             // Bring this channel alive, allowing it to receive updates.
             base.Play();
+
+            if (AudioThread.SampleStartLog is ISampleStartLog log)
+            {
+                Volatile.Write(ref playedAt, Stopwatch.GetTimestamp());
+                Volatile.Write(ref playedInUpdateFrame, log.CurrentUpdateFrame);
+            }
 
             EnqueueAction(playAction);
 
