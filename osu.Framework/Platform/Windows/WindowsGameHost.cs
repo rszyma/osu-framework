@@ -70,8 +70,7 @@ namespace osu.Framework.Platform.Windows
         {
             // for windows platforms we want to override the relative mouse event handling behaviour.
             return base.CreateAvailableInputHandlers()
-                       .Where(t => !(t is MouseHandler))
-                       .Concat(new InputHandler[] { new WindowsMouseHandler() });
+                       .Select(t => t is MouseHandler ? new WindowsMouseHandler() : t);
         }
 
         protected override IRenderer CreateGLRenderer() => new WindowsGLRenderer(this);

@@ -43,7 +43,6 @@ namespace osu.Framework.Platform
 
         protected override IEnumerable<InputHandler> CreateAvailableInputHandlers()
         {
-            yield return new KeyboardHandler();
             // tablet should get priority over mouse to correctly handle cases where tablet drivers report as mice as well.
             yield return new OpenTabletDriverHandler();
 
@@ -51,6 +50,11 @@ namespace osu.Framework.Platform
                 yield return new PenHandler();
 
             yield return new MouseHandler();
+
+            // inputs are applied in the order of the handlers. the keyboard comes after the handlers which move the cursor,
+            // so that a key press happens at the latest cursor position, not at the one of the previous frame.
+            yield return new KeyboardHandler();
+
             yield return new TouchHandler();
             yield return new JoystickHandler();
             yield return new MidiHandler();
