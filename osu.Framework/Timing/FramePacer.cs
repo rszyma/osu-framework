@@ -154,6 +154,11 @@ namespace osu.Framework.Timing
         private readonly Queue<(long At, long Spare)> recentHits = new Queue<(long, long)>();
 
         /// <summary>
+        /// How many recent primaries which made their vblank are remembered.
+        /// </summary>
+        internal int RememberedHits => recentHits.Count;
+
+        /// <summary>
         /// The deadlines the compositor reported for recent frames.
         /// </summary>
         private readonly Queue<(long At, long Time)> deadlines = new Queue<(long, long)>();
@@ -559,6 +564,7 @@ namespace osu.Framework.Timing
                     case PrimaryOutcome.Made:
                         Statistics.PrimaryMade++;
                         recentHits.Enqueue((paced.Vblank, paced.Vblank - paced.Ready));
+                        forgetOldHits(paced.Vblank);
                         break;
 
                     case PrimaryOutcome.Missed:
@@ -670,8 +676,7 @@ namespace osu.Framework.Timing
         /// </summary>
         private bool isSlip(long vblank, long spare)
         {
-            while (recentHits.Count > 0 && vblank - recentHits.Peek().At > slip_memory)
-                recentHits.Dequeue();
+            forgetOldHits(vblank);
 
             foreach (var hit in recentHits)
             {
@@ -680,6 +685,12 @@ namespace osu.Framework.Timing
             }
 
             return false;
+        }
+
+        private void forgetOldHits(long now)
+        {
+            while (recentHits.Count > 0 && now - recentHits.Peek().At > slip_memory)
+                recentHits.Dequeue();
         }
 
         /// <summary>

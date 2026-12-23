@@ -675,6 +675,14 @@ namespace osu.Framework.Tests.Timing
         }
 
         [Test]
+        public void TestOldHitsAreForgottenWithoutMisses()
+        {
+            var sim = new Simulation(180, 1200_000, 800_000, 500_000) { ReportDeadline = true };
+            sim.Run(60 * second);
+            Assert.That(sim.Pacer.RememberedHits, Is.InRange(1, 181));
+        }
+
+        [Test]
         public void TestNotPacedWithoutTiming()
         {
             var pacer = new FramePacer();
