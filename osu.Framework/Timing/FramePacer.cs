@@ -57,6 +57,8 @@ namespace osu.Framework.Timing
     /// A primary which was ready before the deadline and still missed was on time: the compositor or the display missed it,
     /// so it counts as a slip. With VRR, raising the lead for such misses would even cause more of them: a frame which is ready
     /// before the previous one was shown can only be composited after that, which stretches the refresh.
+    /// But when more of these primaries missed than made it during the last second, the reported deadline is too short.
+    /// The lead then learns from such misses too, until it came back down to the deadline without them.
     ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
@@ -134,6 +136,11 @@ namespace osu.Framework.Timing
         /// </summary>
         private const long slip_margin = 100_000;
 
+        /// <summary>
+        /// How long primaries must keep missing before the reported deadline counts as too short, so that a short hitch does not.
+        /// </summary>
+        private const long deadline_distrust_time = 100_000_000;
+
         private const int max_frames_per_refresh = 8;
         private const int max_frames_in_flight = 64;
         private const long load_window = 1_000_000_000;
@@ -173,6 +180,16 @@ namespace osu.Framework.Timing
         /// The longest deadline of the last <see cref="load_window"/>, or 0 when none was reported.
         /// </summary>
         private long deadline;
+
+        /// <summary>
+        /// When recent primaries missed their vblank although they were ready before the reported deadline.
+        /// </summary>
+        private readonly Queue<long> missesBeforeDeadline = new Queue<long>();
+
+        /// <summary>
+        /// Whether the compositor needs frames earlier than the deadline it reports, so that the lead must learn it from all misses.
+        /// </summary>
+        private bool deadlineTooShort;
 
         private long lastVblank = -1;
         private long refreshInterval;
@@ -632,7 +649,7 @@ namespace osu.Framework.Timing
             if (paced.Stretched)
                 Statistics.Stretched++;
 
-            if (deadline > 0 && spare > deadline)
+            if (deadline > 0 && spare > deadline && (paced.Stretched || paced.CompositorBehind || !isDeadlineTooShort(paced)))
             {
                 // Ready before the compositor's deadline: on time.
                 Statistics.Slips++;
@@ -680,6 +697,28 @@ namespace osu.Framework.Timing
                 returnTo = burstBase;
                 returnPause = burst_window;
             }
+        }
+
+        /// <summary>
+        /// Whether most primaries miss although they are ready before the reported deadline, as <paramref name="missed"/> did.
+        /// </summary>
+        private bool isDeadlineTooShort(PacedFrame missed)
+        {
+            if (deadlineTooShort || missed.Settling)
+                return deadlineTooShort;
+
+            missesBeforeDeadline.Enqueue(missed.Vblank);
+
+            while (missed.Vblank - missesBeforeDeadline.Peek() > slip_memory)
+                missesBeforeDeadline.Dequeue();
+
+            forgetOldHits(missed.Vblank);
+
+            if (missed.Vblank - missesBeforeDeadline.Peek() < deadline_distrust_time || missesBeforeDeadline.Count <= recentHits.Count)
+                return false;
+
+            missesBeforeDeadline.Clear();
+            return deadlineTooShort = true;
         }
 
         /// <summary>
@@ -734,6 +773,9 @@ namespace osu.Framework.Timing
                 if (lead - returnTo < lead_step / 4)
                     returnTo = -1;
             }
+
+            if (lead <= deadline)
+                deadlineTooShort = false;
         }
 
         private void recordDrawTime(long time, long now, bool wasPaced)

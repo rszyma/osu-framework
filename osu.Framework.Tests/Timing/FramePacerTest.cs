@@ -62,6 +62,11 @@ namespace osu.Framework.Tests.Timing
             /// </summary>
             public bool ReportDeadline;
 
+            /// <summary>
+            /// The deadline to report instead of <see cref="LatchLead"/>, or 0.
+            /// </summary>
+            public long ReportedDeadline;
+
             public PacerStatistics Total;
 
             /// <summary>
@@ -206,7 +211,7 @@ namespace osu.Framework.Tests.Timing
                     starts.Remove(frame);
 
                     if (ReportDeadline)
-                        Pacer.DeadlineReported(LatchLead, vblank);
+                        Pacer.DeadlineReported(ReportedDeadline > 0 ? ReportedDeadline : LatchLead, vblank);
                     Pacer.Presented(frame, vblank, refresh, true);
                 }
 
@@ -702,6 +707,23 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Total.PrimaryMissed - before.PrimaryMissed, Is.LessThan(hz * 10 / 50), "missed primaries");
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hz * 10 / 50), "repeats");
             Assert.That(sim.LastAge, Is.LessThan((cpuMicroseconds + gpuMicroseconds) * 1000 + 3 * ms), "age of the shown frame");
+        }
+
+        [Test]
+        public void TestLeadLearnsPastATooShortReportedDeadline([Values(60, 180)] double hz, [Values(1500_000, 2500_000)] long needed)
+        {
+            var sim = new Simulation(hz, needed, 800_000, 500_000, framesPerRefresh: 1) { ReportDeadline = true, ReportedDeadline = 1000_000 };
+            sim.Run(20 * second);
+            Assert.That(sim.Pacer.Lead, Is.GreaterThan(needed - 250_000), "lead");
+
+            var before = sim.Total;
+            sim.Run(60 * second);
+            Assert.That(sim.Total.PrimaryMissed - before.PrimaryMissed, Is.LessThan(hz * 60 / 50), "missed primaries");
+
+            // Once the reported deadline is enough, the lead comes back down to it.
+            sim.LatchLead = 1000_000;
+            sim.Run(3 * 60 * second);
+            Assert.That(sim.Pacer.Lead, Is.LessThan(1500_000), "lead after the deadline was enough");
         }
 
         [Test]
