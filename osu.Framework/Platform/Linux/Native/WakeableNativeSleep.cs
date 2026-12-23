@@ -2,13 +2,15 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace osu.Framework.Platform.Linux.Native
 {
     /// <summary>
-    /// Sleeps by waiting on an eventfd with a nanosecond timeout, so that <see cref="Wake"/> can end the sleep early.
+    /// Sleeps by waiting on an eventfd with a nanosecond timeout, so that <see cref="Wake"/> and <see cref="WakeAt"/> can end the sleep early.
     /// </summary>
     internal sealed unsafe class WakeableNativeSleep : IWakeableSleep
     {
@@ -46,6 +48,13 @@ namespace osu.Framework.Platform.Linux.Native
         private readonly object fdLock = new object();
         private bool disposed;
 
+        private int wakeRequested;
+
+        /// <summary>
+        /// The times passed to <see cref="WakeAt"/> which have not come yet, earliest first.
+        /// </summary>
+        private readonly ConcurrentQueue<long> wakeTimes = new ConcurrentQueue<long>();
+
         private WakeableNativeSleep(int fd)
         {
             this.fd = fd;
@@ -80,9 +89,21 @@ namespace osu.Framework.Platform.Linux.Native
 
             while (true)
             {
-                long remaining = (long)((end - Stopwatch.GetTimestamp()) * (ns_per_second / (double)Stopwatch.Frequency));
+                long now = Stopwatch.GetTimestamp();
 
-                if (remaining <= 0)
+                while (wakeTimes.TryPeek(out long due) && due <= now)
+                {
+                    wakeTimes.TryDequeue(out _);
+                    LastSleepWoken = true;
+                }
+
+                if (LastSleepWoken)
+                    return true;
+
+                long wakeUp = wakeTimes.TryPeek(out long next) ? Math.Min(end, next) : end;
+                long remaining = (long)Math.Ceiling((wakeUp - now) * (ns_per_second / (double)Stopwatch.Frequency));
+
+                if (now >= end)
                     return true;
 
                 var timeout = new UnixNativeSleep.TimeSpec
@@ -98,12 +119,19 @@ namespace osu.Framework.Platform.Linux.Native
                     // Reset the counter, so that the next sleep waits again.
                     ulong value;
                     read(fd, &value, sizeof(ulong));
-                    LastSleepWoken = true;
-                    return true;
+
+                    if (Interlocked.Exchange(ref wakeRequested, 0) == 1)
+                    {
+                        LastSleepWoken = true;
+                        return true;
+                    }
+
+                    // Only a new wake time was added, which may come before the end of this sleep.
+                    continue;
                 }
 
                 if (ret == 0)
-                    return true;
+                    continue;
 
                 if (Marshal.GetLastPInvokeError() != eintr)
                     return false;
@@ -111,6 +139,28 @@ namespace osu.Framework.Platform.Linux.Native
         }
 
         public void Wake()
+        {
+            Volatile.Write(ref wakeRequested, 1);
+            signal();
+        }
+
+        /// <summary>
+        /// Ends the sleep which is in progress at the given time, or the next one if there is none then.
+        /// </summary>
+        /// <param name="timestamp">The <see cref="Stopwatch"/> timestamp. Must not be earlier than the ones of previous calls.</param>
+        public void WakeAt(long timestamp)
+        {
+            if (timestamp <= Stopwatch.GetTimestamp())
+            {
+                Wake();
+                return;
+            }
+
+            wakeTimes.Enqueue(timestamp);
+            signal();
+        }
+
+        private void signal()
         {
             lock (fdLock)
             {

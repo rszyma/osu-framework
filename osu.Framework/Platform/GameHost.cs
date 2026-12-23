@@ -838,14 +838,14 @@ namespace osu.Framework.Platform
                 if (Window is SDL3Window sdlWindow)
                     InputThread.Clock.CustomSleep = sdlWindow.CreateEventWaitSleep();
 
-                // Start an update frame as soon as a button input arrives, instead of at the next frame of the limiter.
+                // Start an update frame as soon as a button input can be handled, instead of at the next frame of the limiter.
                 // Hits are judged at the time of the frame which handles them, so this also makes their timing more accurate.
                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep updateSleep)
                 {
                     UpdateThread.Clock.CustomSleep = updateSleep;
 
                     foreach (var handler in AvailableInputHandlers)
-                        handler.ButtonInputReceived = updateSleep.Wake;
+                        handler.ButtonInputReceived = updateSleep.WakeAt;
                 }
 
                 initialiseInputHandlers();
