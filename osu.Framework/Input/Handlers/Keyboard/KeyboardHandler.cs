@@ -1,6 +1,7 @@
 ﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
 using osu.Framework.Input.StateChanges;
 using osu.Framework.Platform;
 using osu.Framework.Statistics;
@@ -11,6 +12,26 @@ namespace osu.Framework.Input.Handlers.Keyboard
     public class KeyboardHandler : InputHandler
     {
         private static readonly GlobalStatistic<ulong> statistic_total_events = GlobalStatistics.Get<ulong>(StatisticGroupFor<KeyboardHandler>(), "Total events");
+
+        /// <summary>
+        /// The longest delay which can be asked for, in milliseconds.
+        /// </summary>
+        private const int max_delay = 20;
+
+        /// <summary>
+        /// How long key presses and releases wait before they are handled, in milliseconds. Set with OSU_FRAMEWORK_KEY_DELAY.
+        /// </summary>
+        /// <remarks>
+        /// The mouse is not delayed, so a key press happens at the cursor position from this long after the press.
+        /// osu!stable does the same without a set time: it polls keys and the cursor together once per frame.
+        /// </remarks>
+        private static readonly int delay =
+            int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_KEY_DELAY"), out int ms) ? Math.Clamp(ms, 0, max_delay) : 0;
+
+        public KeyboardHandler()
+        {
+            PendingInputs = new PendingInputQueue { Delay = TimeSpan.FromMilliseconds(delay) };
+        }
 
         public override string Description => "Keyboard";
 
