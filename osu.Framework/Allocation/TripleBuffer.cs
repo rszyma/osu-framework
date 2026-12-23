@@ -20,9 +20,9 @@ namespace osu.Framework.Allocation
         /// </summary>
         public const int DEFAULT_READ_TIMEOUT = 100;
 
-        private const int buffer_count = 3;
+        public const int BUFFER_COUNT = 3;
 
-        private readonly Buffer[] buffers = new Buffer[buffer_count];
+        private readonly Buffer[] buffers = new Buffer[BUFFER_COUNT];
         private readonly Stopwatch stopwatch = new Stopwatch();
 
         /// <summary>
@@ -36,7 +36,7 @@ namespace osu.Framework.Allocation
 
         public TripleBuffer()
         {
-            for (int i = 0; i < buffer_count; i++)
+            for (int i = 0; i < BUFFER_COUNT; i++)
                 buffers[i] = new Buffer(i, finishUsage);
         }
 

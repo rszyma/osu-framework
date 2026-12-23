@@ -418,6 +418,11 @@ namespace osu.Framework.Timing
         public bool NextIsPaced => planned != null;
 
         /// <summary>
+        /// Whether the frame planned by <see cref="NextFrameStart"/> is the last one for its vblank, so that it is the one to be shown.
+        /// </summary>
+        public bool NextIsPrimary => planned?.Primary == true;
+
+        /// <summary>
         /// The frame started drawing at <paramref name="now"/>.
         /// </summary>
         public void BeginFrame(long now) => frameStart = now;
@@ -1112,9 +1117,25 @@ namespace osu.Framework.Timing
         public int AgeCount;
 
         /// <summary>
+        /// How long before each primary frame started drawing its update frame started, which is about how old its input is.
+        /// </summary>
+        public long UpdateAgeMin, UpdateAgeMax, UpdateAgeSum;
+
+        public int UpdateAgeCount;
+
+        /// <summary>
         /// The largest change of the age between two shown frames.
         /// </summary>
         public long LargestAgeChange;
+
+        public void RecordUpdateAge(long age)
+        {
+            if (UpdateAgeCount == 0 || age < UpdateAgeMin) UpdateAgeMin = age;
+            if (UpdateAgeCount == 0 || age > UpdateAgeMax) UpdateAgeMax = age;
+
+            UpdateAgeSum += age;
+            UpdateAgeCount++;
+        }
 
         public void RecordShownAge(long age, ref long lastAge)
         {
