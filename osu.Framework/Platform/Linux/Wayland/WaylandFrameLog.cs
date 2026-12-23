@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
+using osu.Framework.Audio.Sample;
 using osu.Framework.Logging;
 using osu.Framework.Timing;
 
@@ -40,6 +41,8 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// The first shown frame whose <c>update</c> is not earlier shows its effect, and can be in a later line.</item>
     /// <item><c>states</c>: what the game did, as it reported with <see cref="GameHost.LogGameState"/>, and <c>since</c> when.
     /// The first one can be from before the line. Empty when the game reports nothing.</item>
+    /// <item><c>sounds</c>: the samples which were played for the first time since they were loaded, except muted and long ones.
+    /// <c>silence</c>: how long the sample is silent at its start. <c>start</c>: how long until it is loud. Both are durations.</item>
     /// </list>
     ///
     /// The draw and update threads only fill preallocated buffers. Another thread formats and writes them.
@@ -59,6 +62,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         private const int max_late_frames = 512;
         private const int max_presses = 256;
         private const int max_states = 64;
+        private const int max_sounds = 256;
 
         private readonly string path;
         private readonly Thread thread;
@@ -89,6 +93,11 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// The states since the last line was closed, after the one which the game was in then. Also the lock for itself.
         /// </summary>
         private readonly List<GameState> states = new List<GameState>(max_states);
+
+        /// <summary>
+        /// The samples played since the last line was closed. Also the lock for itself.
+        /// </summary>
+        private readonly List<Sound> sounds = new List<Sound>();
 
         private WaylandFrameLog(string path)
         {
@@ -155,6 +164,18 @@ namespace osu.Framework.Platform.Linux.Wayland
         }
 
         #endregion
+
+        /// <summary>
+        /// A sample was played for the first time. Can be called on any thread.
+        /// </summary>
+        public void SamplePlayed(string name, SampleOnset onset)
+        {
+            lock (sounds)
+            {
+                if (sounds.Count < max_sounds)
+                    sounds.Add(new Sound { Name = name, Onset = onset });
+            }
+        }
 
         #region Draw thread
 
@@ -299,6 +320,12 @@ namespace osu.Framework.Platform.Linux.Wayland
                 if (states.Count > 1)
                     states.RemoveRange(0, states.Count - 1);
             }
+
+            lock (sounds)
+            {
+                line.Sounds.AddRange(sounds);
+                sounds.Clear();
+            }
         }
 
         #endregion
@@ -433,6 +460,18 @@ namespace osu.Framework.Platform.Linux.Wayland
             }
 
             json.WriteEndArray();
+            json.WriteStartArray("sounds");
+
+            foreach (var sound in line.Sounds)
+            {
+                json.WriteStartObject();
+                json.WriteString("name", sound.Name);
+                json.WriteNumber("silence", (long)(sound.Onset.Silence * 1_000_000));
+                json.WriteNumber("start", (long)(sound.Onset.Start * 1_000_000));
+                json.WriteEndObject();
+            }
+
+            json.WriteEndArray();
             json.WriteEndObject();
         }
 
@@ -493,12 +532,19 @@ namespace osu.Framework.Platform.Linux.Wayland
             public string State;
         }
 
+        private struct Sound
+        {
+            public string Name;
+            public SampleOnset Onset;
+        }
+
         private sealed class Line
         {
             public readonly Frame[] Frames = new Frame[MAX_FRAMES_PER_LINE];
             public readonly Frame[] Late = new Frame[max_late_frames];
             public readonly Press[] Presses = new Press[max_presses];
             public readonly List<GameState> States = new List<GameState>(max_states);
+            public readonly List<Sound> Sounds = new List<Sound>();
 
             public long Time;
             public int Made, Discarded, Dropped, FrameCount, LateCount, PressCount;
@@ -507,6 +553,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             {
                 Made = Discarded = Dropped = FrameCount = LateCount = PressCount = 0;
                 States.Clear();
+                Sounds.Clear();
             }
         }
     }

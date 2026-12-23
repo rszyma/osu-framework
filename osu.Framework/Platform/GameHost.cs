@@ -867,6 +867,7 @@ namespace osu.Framework.Platform
                 if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WaylandFrameLog.Create() is WaylandFrameLog log)
                 {
                     frameLog = log;
+                    AudioThread.SampleFirstPlayed = log.SamplePlayed;
 
                     foreach (var handler in AvailableInputHandlers)
                         handler.ButtonPressCollected = log.PressHandled;

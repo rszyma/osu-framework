@@ -10,6 +10,7 @@ using ManagedBass;
 using ManagedBass.Mix;
 using ManagedBass.Wasapi;
 using osu.Framework.Audio;
+using osu.Framework.Audio.Sample;
 using osu.Framework.Bindables;
 using osu.Framework.Development;
 using osu.Framework.Logging;
@@ -29,6 +30,12 @@ namespace osu.Framework.Threading
             if (RuntimeInfo.OS == RuntimeInfo.Platform.Linux && WakeableNativeSleep.Create() is WakeableNativeSleep sleep)
                 Clock.CustomSleep = wakeableSleep = sleep;
         }
+
+        /// <summary>
+        /// Called when a sample is played for the first time, with how long it takes until it can be heard.
+        /// Applies to the <see cref="AudioManager"/>s created afterwards. When null, samples are not measured.
+        /// </summary>
+        internal Action<string, SampleOnset>? SampleFirstPlayed { get; set; }
 
         private static volatile IWakeableSleep? wakeableSleep;
 

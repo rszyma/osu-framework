@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using osu.Framework.Audio.Sample;
 using osu.Framework.Logging;
 using osu.Framework.Platform;
 using osu.Framework.Platform.Linux.Wayland;
@@ -286,6 +287,25 @@ namespace osu.Framework.Tests.Platform
                 // Each line tells the state in which it starts.
                 $"{second + 3}:playing",
                 $"{second + 3}:playing {3 * second + 1}:paused",
+            }));
+        }
+
+        [Test]
+        public void TestSounds()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                log.SamplePlayed("Gameplay/soft-hitnormal", new SampleOnset(1.5, 2.25));
+                closeLine(log, start + second, 2);
+                closeLine(log, start + 2 * second, 3);
+            }
+
+            Assert.That(readLines().Skip(1).Select(line => line["sounds"]!.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
+            {
+                "[{\"name\":\"Gameplay/soft-hitnormal\",\"silence\":1500000,\"start\":2250000}]",
+                "[]",
+                "[]",
             }));
         }
 
