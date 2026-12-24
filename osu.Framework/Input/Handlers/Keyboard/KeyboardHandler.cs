@@ -2,6 +2,7 @@
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
+using System.Globalization;
 using osu.Framework.Input.StateChanges;
 using osu.Framework.Platform;
 using osu.Framework.Statistics;
@@ -16,17 +17,19 @@ namespace osu.Framework.Input.Handlers.Keyboard
         /// <summary>
         /// The longest delay which can be asked for, in milliseconds.
         /// </summary>
-        private const int max_delay = 20;
+        private const double max_delay = 20;
 
         /// <summary>
-        /// How long key presses and releases wait before they are handled, in milliseconds. Set with OSU_FRAMEWORK_KEY_DELAY.
+        /// How long key presses and releases wait before they are handled, in milliseconds. Set with OSU_FRAMEWORK_KEY_DELAY, e.g. to 0.5.
         /// </summary>
         /// <remarks>
         /// The mouse is not delayed, so a key press happens at the cursor position from this long after the press.
         /// osu!stable does the same without a set time: it polls keys and the cursor together once per frame.
         /// </remarks>
-        private static readonly int delay =
-            int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_KEY_DELAY"), out int ms) ? Math.Clamp(ms, 0, max_delay) : 0;
+        private static readonly double delay =
+            double.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_KEY_DELAY"), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double ms) && ms >= 0
+                ? Math.Min(ms, max_delay)
+                : 0;
 
         public KeyboardHandler()
         {
