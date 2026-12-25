@@ -4,9 +4,11 @@
 #nullable disable
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Containers;
 using osu.Framework.Graphics.Shapes;
 using osu.Framework.Input;
 using osu.Framework.Input.Events;
@@ -14,6 +16,7 @@ using osu.Framework.Input.StateChanges;
 using osu.Framework.Input.States;
 using osu.Framework.Testing;
 using osu.Framework.Testing.Input;
+using osu.Framework.Timing;
 using osuTK;
 using osuTK.Input;
 
@@ -342,6 +345,109 @@ namespace osu.Framework.Tests.Visual.Input
                 immediateMousePosition = testManager.CurrentState.Mouse.Position;
             });
             AddAssert("mouse position synced", () => immediateMousePosition, () => Is.EqualTo(InputManager.CurrentState.Mouse.Position));
+        }
+
+        [TestCase(false, 0)]
+        [TestCase(true, 100)]
+        public void TestParentInputTime(bool defer, double expectedTime)
+        {
+            ManualClock clock = null!;
+            var times = new List<double>();
+
+            AddStep("add input manager with own clock", () =>
+            {
+                times.Clear();
+
+                Add(new Container
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    Clock = new FramedClock(clock = new ManualClock()),
+                    Child = testInputManager = new TestInputManager { DeferParentInput = defer },
+                });
+
+                testInputManager.OnUpdate += _ => testInputManager.ApplyDeferredInput();
+
+                testInputManager.Add(new HandlingBox
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    OnHandle = e =>
+                    {
+                        if (e is KeyDownEvent or KeyUpEvent)
+                            times.Add(testInputManager.Time.Current);
+                        return false;
+                    }
+                });
+            });
+
+            AddStep("advance clock and press key twice", () =>
+            {
+                clock.CurrentTime = 100;
+                InputManager.Key(Key.A);
+                InputManager.Key(Key.A);
+            });
+
+            AddAssert("all events handled at expected time", () => times, () => Is.EqualTo(Enumerable.Repeat(expectedTime, 4)));
+        }
+
+        [Test]
+        public void TestDeferredParentInputAppliedWhenDisablingParentInput()
+        {
+            AddStep("add input manager", () => Add(testInputManager = new TestInputManager { DeferParentInput = true }));
+            AddStep("add layer which disables parent input", () => Add(new HandlingBox
+            {
+                Depth = 1,
+                RelativeSizeAxes = Axes.Both,
+                OnHandle = e =>
+                {
+                    if (e is KeyDownEvent { Key: Key.Escape })
+                        testInputManager.UseParentInput = false;
+                    return false;
+                }
+            }));
+
+            AddStep("press keys", () =>
+            {
+                InputManager.PressKey(Key.A);
+                InputManager.PressKey(Key.Escape);
+                InputManager.PressKey(Key.B);
+            });
+
+            AddAssert("keys before disabling received", () => testInputManager.CurrentState.Keyboard.Keys, () => Is.EquivalentTo(new[] { Key.A, Key.Escape }));
+        }
+
+        [Test]
+        public void TestDeferredMouseMovementOrder()
+        {
+            Vector2 start = Vector2.Zero;
+            Vector2 pressPosition = Vector2.Zero;
+
+            AddStep("add input manager", () =>
+            {
+                Add(testInputManager = new TestInputManager { DeferParentInput = true });
+                testInputManager.Add(new HandlingBox
+                {
+                    RelativeSizeAxes = Axes.Both,
+                    OnHandle = e =>
+                    {
+                        if (e is MouseDownEvent)
+                            pressPosition = e.ScreenSpaceMousePosition;
+                        return false;
+                    }
+                });
+            });
+            AddStep("move to centre", () => InputManager.MoveMouseTo(start = testInputManager.ScreenSpaceDrawQuad.Centre));
+
+            AddStep("move away, click and move back", () =>
+            {
+                InputManager.MoveMouseTo(start + new Vector2(20));
+                InputManager.Click(MouseButton.Left);
+                InputManager.MoveMouseTo(start);
+            });
+
+            AddAssert("click held", () => testInputManager.HasDeferredInput);
+            AddStep("apply held input", () => testInputManager.ApplyDeferredInput());
+            AddAssert("click received at other position", () => pressPosition, () => Is.EqualTo(start + new Vector2(20)));
+            AddAssert("mouse is back", () => testInputManager.CurrentState.Mouse.Position, () => Is.EqualTo(start));
         }
 
         public partial class TestInputManager : ManualInputManager
