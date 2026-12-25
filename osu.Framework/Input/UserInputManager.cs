@@ -7,6 +7,7 @@ using System.Drawing;
 using osu.Framework.Configuration;
 using osu.Framework.Extensions.EnumExtensions;
 using osu.Framework.Input.Handlers;
+using osu.Framework.Input.Handlers.Mouse;
 using osu.Framework.Input.StateChanges;
 using osu.Framework.Input.StateChanges.Events;
 using osu.Framework.Platform;
@@ -31,6 +32,20 @@ namespace osu.Framework.Input
             UseParentInput = false;
         }
 
+        protected override void Update()
+        {
+            base.Update();
+
+            if (Host.LateMousePosition is LateMousePosition late)
+            {
+                bool controlledByMouse = MouseSource is MouseHandler
+                                         && CurrentState.Mouse.IsPositionValid
+                                         && CurrentState.Mouse.LastSource is not (ISourcedFromTouch or ISourcedFromPen);
+
+                late.Commit(controlledByMouse ? CurrentState.Mouse.Position : null);
+            }
+        }
+
         public override void HandleInputStateChange(InputStateChangeEvent inputStateChange)
         {
             switch (inputStateChange)
@@ -38,29 +53,8 @@ namespace osu.Framework.Input
                 case MousePositionChangeEvent mousePositionChange:
                     var mouse = mousePositionChange.State.Mouse;
 
-                    // confine cursor
                     if (Host.Window != null)
-                    {
-                        RectangleF? cursorConfineRect = null;
-                        var clientSize = Host.Window.ClientSize;
-                        var windowRect = new RectangleF(0, 0, clientSize.Width, clientSize.Height);
-
-                        if (Host.Window.CursorState.HasFlagFast(CursorState.Confined))
-                        {
-                            cursorConfineRect = Host.Window.CursorConfineRect ?? windowRect;
-                        }
-                        else if (mouseOutsideAllDisplays(mouse.Position))
-                        {
-                            // Implicitly confine the cursor to prevent a feedback loop of MouseHandler warping the cursor to an invalid position
-                            // and the OS immediately warping it back inside a display.
-
-                            // Window.CursorConfineRect is not used here as that should only be used when confining is explicitly enabled.
-                            cursorConfineRect = windowRect;
-                        }
-
-                        if (cursorConfineRect.HasValue)
-                            mouse.Position = Vector2.Clamp(mouse.Position, cursorConfineRect.Value.Location, cursorConfineRect.Value.Location + cursorConfineRect.Value.Size - Vector2.One);
-                    }
+                        mouse.Position = ConfineToWindow(mouse.Position, Host.Window);
 
                     break;
 
@@ -83,31 +77,59 @@ namespace osu.Framework.Input
             base.HandleInputStateChange(inputStateChange);
         }
 
-        private bool mouseOutsideAllDisplays(Vector2 mousePosition)
+        /// <summary>
+        /// Limits a new mouse position to the area in which the cursor may be.
+        /// </summary>
+        internal static Vector2 ConfineToWindow(Vector2 position, IWindow window)
+        {
+            RectangleF? cursorConfineRect = null;
+            var clientSize = window.ClientSize;
+            var windowRect = new RectangleF(0, 0, clientSize.Width, clientSize.Height);
+
+            if (window.CursorState.HasFlagFast(CursorState.Confined))
+            {
+                cursorConfineRect = window.CursorConfineRect ?? windowRect;
+            }
+            else if (mouseOutsideAllDisplays(position, window))
+            {
+                // Implicitly confine the cursor to prevent a feedback loop of MouseHandler warping the cursor to an invalid position
+                // and the OS immediately warping it back inside a display.
+
+                // Window.CursorConfineRect is not used here as that should only be used when confining is explicitly enabled.
+                cursorConfineRect = windowRect;
+            }
+
+            if (cursorConfineRect.HasValue)
+                position = Vector2.Clamp(position, cursorConfineRect.Value.Location, cursorConfineRect.Value.Location + cursorConfineRect.Value.Size - Vector2.One);
+
+            return position;
+        }
+
+        private static bool mouseOutsideAllDisplays(Vector2 mousePosition, IWindow window)
         {
             Point windowLocation;
 
-            switch (Host.Window.WindowMode.Value)
+            switch (window.WindowMode.Value)
             {
                 case WindowMode.Windowed:
-                    if (!Host.Window.PositionAccurate)
+                    if (!window.PositionAccurate)
                         return false;
 
-                    windowLocation = Host.Window.Position;
+                    windowLocation = window.Position;
                     break;
 
                 default:
-                    windowLocation = Host.Window.CurrentDisplayBindable.Value.Bounds.Location;
+                    windowLocation = window.CurrentDisplayBindable.Value.Bounds.Location;
                     break;
             }
 
-            float scale = Host.Window.Scale;
+            float scale = window.Scale;
             mousePosition /= scale;
 
             int x = (int)MathF.Floor(windowLocation.X + mousePosition.X);
             int y = (int)MathF.Floor(windowLocation.Y + mousePosition.Y);
 
-            foreach (var display in Host.Window.Displays)
+            foreach (var display in window.Displays)
             {
                 if (display.Bounds.Contains(x, y))
                     return false;

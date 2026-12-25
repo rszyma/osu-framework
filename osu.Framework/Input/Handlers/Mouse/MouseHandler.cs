@@ -3,6 +3,8 @@
 
 #nullable disable
 
+using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using osu.Framework.Bindables;
 using osu.Framework.Extensions.EnumExtensions;
@@ -43,6 +45,13 @@ namespace osu.Framework.Input.Handlers.Mouse
 
         private ISDLWindow window;
 
+        /// <summary>
+        /// <c>null</c> when turned off.
+        /// </summary>
+        private LateMousePosition latePosition;
+
+        private Action<List<IInput>> collectInputs;
+
         private Vector2? lastPosition;
 
         private IBindable<bool> isActive;
@@ -80,6 +89,8 @@ namespace osu.Framework.Input.Handlers.Mouse
                 return false;
 
             window = desktopWindow;
+            latePosition = host.LateMousePosition;
+            collectInputs = base.CollectPendingInputs;
 
             isActive = window.IsActive.GetBoundCopy();
             isActive.BindValueChanged(_ => updateRelativeMode());
@@ -176,6 +187,14 @@ namespace osu.Framework.Input.Handlers.Mouse
             previousPositionOutsideWindow = positionOutsideWindow;
         }
 
+        public override void CollectPendingInputs(List<IInput> inputs)
+        {
+            if (latePosition != null)
+                latePosition.Collect(collectInputs, inputs);
+            else
+                base.CollectPendingInputs(inputs);
+        }
+
         public override void Reset()
         {
             Sensitivity.SetDefault();
@@ -219,7 +238,21 @@ namespace osu.Framework.Input.Handlers.Mouse
 
         private void enqueueInput(IInput input)
         {
-            PendingInputs.Enqueue(input);
+            switch (input)
+            {
+                case MousePositionAbsoluteInput absolute when latePosition != null:
+                    latePosition.Enqueue(PendingInputs, absolute);
+                    break;
+
+                case MousePositionRelativeInput relative when latePosition != null:
+                    latePosition.Enqueue(PendingInputs, relative);
+                    break;
+
+                default:
+                    PendingInputs.Enqueue(input);
+                    break;
+            }
+
             FrameStatistics.Increment(StatisticsCounterType.MouseEvents);
             statistic_total_events.Value++;
         }

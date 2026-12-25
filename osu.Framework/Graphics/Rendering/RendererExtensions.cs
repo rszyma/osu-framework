@@ -3,6 +3,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using osu.Framework.Extensions.MatrixExtensions;
 using osu.Framework.Graphics.Colour;
 using osu.Framework.Graphics.OpenGL.Buffers;
 using osu.Framework.Graphics.Primitives;
@@ -293,6 +294,37 @@ namespace osu.Framework.Graphics.Rendering
         public static void PopLocalMatrix(this IRenderer renderer)
         {
             renderer.PopProjectionMatrix();
+            renderer.PopMaskingInfo();
+        }
+
+        /// <summary>
+        /// Moves everything drawn from here on by <paramref name="offset"/>. Masking which is already active stays in place.
+        /// </summary>
+        /// <remarks>
+        /// After usage, restore the last state with <see cref="PopScreenSpaceOffset"/>.
+        /// </remarks>
+        /// <param name="renderer">The renderer.</param>
+        /// <param name="offset">The offset in screen space.</param>
+        public static void PushScreenSpaceOffset(this IRenderer renderer, Vector2 offset)
+        {
+            // the vertices keep their positions, so the active masking has to look for them at the drawn ones.
+            var currentMasking = renderer.CurrentMaskingInfo;
+            MatrixExtensions.TranslateFromLeft(ref currentMasking.ToMaskingSpace, offset);
+            renderer.PushMaskingInfo(currentMasking);
+
+            // masking which is pushed later moves with its content.
+            renderer.PushScissorOffset(renderer.ScissorOffset - new Vector2I((int)MathF.Round(offset.X), (int)MathF.Round(offset.Y)));
+            renderer.PushProjectionMatrix(Matrix4.CreateTranslation(offset.X, offset.Y, 0) * renderer.ProjectionMatrix);
+        }
+
+        /// <summary>
+        /// Restores the state before a call to <see cref="PushScreenSpaceOffset"/>.
+        /// </summary>
+        /// <param name="renderer">The renderer.</param>
+        public static void PopScreenSpaceOffset(this IRenderer renderer)
+        {
+            renderer.PopProjectionMatrix();
+            renderer.PopScissorOffset();
             renderer.PopMaskingInfo();
         }
     }

@@ -355,6 +355,9 @@ namespace osu.Framework.Platform
 
             Name = gameName;
 
+            if (Environment.GetEnvironmentVariable("OSU_FRAMEWORK_LATE_CURSOR") == "1")
+                LateMousePosition = new LateMousePosition(position => Window == null ? position : UserInputManager.ConfineToWindow(position, Window));
+
             JsonConvert.DefaultSettings = () => new JsonSerializerSettings
             {
                 Converters = new List<JsonConverter> { new Vector2Converter() }
@@ -504,6 +507,12 @@ namespace osu.Framework.Platform
             if (wakeDrawThreadForUpdateFrames)
                 DrawThread?.Clock.Wake();
         }
+
+        /// <summary>
+        /// Where the mouse is at the time of drawing. <c>null</c> unless OSU_FRAMEWORK_LATE_CURSOR=1 turns it on.
+        /// </summary>
+        [CanBeNull]
+        internal LateMousePosition LateMousePosition { get; }
 
         private bool didRenderFrame;
 
@@ -830,6 +839,10 @@ namespace osu.Framework.Platform
                 Logger.VersionIdentifier = RuntimeInfo.EntryAssembly.GetName().Version?.ToString() ?? Logger.VersionIdentifier;
 
                 Dependencies.CacheAs(this);
+
+                if (LateMousePosition != null)
+                    Dependencies.CacheAs<ILateMousePosition>(LateMousePosition);
+
                 Dependencies.CacheAs(Storage = game.CreateStorage(this, GetDefaultGameStorage()));
 
                 CacheStorage = GetDefaultGameStorage().GetStorageForDirectory("cache");

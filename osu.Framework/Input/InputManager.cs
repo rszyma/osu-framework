@@ -578,6 +578,11 @@ namespace osu.Framework.Input
 
         private InputHandler mouseSource;
 
+        /// <summary>
+        /// The handler which currently controls the mouse position.
+        /// </summary>
+        internal InputHandler MouseSource => mouseSource;
+
         private double mouseSourceDebounceTimeRemaining;
 
         private double lastPendingInputRetrievalTime;
