@@ -526,7 +526,9 @@ namespace osu.Framework.Platform.SDL3
             switch (evtKey.type)
             {
                 case SDL_EventType.SDL_EVENT_KEY_DOWN:
-                    KeyDown?.Invoke(key);
+                    // The key is pressed already, and InputManager has its own key repeat.
+                    if (!evtKey.repeat)
+                        KeyDown?.Invoke(key);
                     break;
 
                 case SDL_EventType.SDL_EVENT_KEY_UP:
