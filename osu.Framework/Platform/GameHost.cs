@@ -517,6 +517,14 @@ namespace osu.Framework.Platform
         private bool didRenderFrame;
 
         /// <summary>
+        /// How often to draw while the window is occluded, in milliseconds.
+        /// Texture uploads and disposals only happen in draw frames, so they would pile up without any.
+        /// </summary>
+        private const double occluded_frame_interval = 1000;
+
+        private long lastOccludedFrame;
+
+        /// <summary>
         /// Whether to pace draw frames to the display without vertical sync. Set OSU_FRAMEWORK_FRAME_PACING=0 to turn it off.
         /// </summary>
         /// <remarks>
@@ -597,7 +605,8 @@ namespace osu.Framework.Platform
             Debug.Assert(Window != null);
 
             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
-            var pacing = willDraw ? getFramePacing() : null;
+            bool occluded = Window is SDL3Window { Occluded: true };
+            var pacing = willDraw && !occluded ? getFramePacing() : null;
 
             if (willDraw && pacing == null)
                 framePacing?.FrameNotPaced();
@@ -616,6 +625,14 @@ namespace osu.Framework.Platform
 
             if (Window.WindowState == WindowState.Minimised)
                 return;
+
+            if (occluded)
+            {
+                if (Stopwatch.GetElapsedTime(lastOccludedFrame).TotalMilliseconds < occluded_frame_interval)
+                    return;
+
+                lastOccludedFrame = Stopwatch.GetTimestamp();
+            }
 
             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
             // the monitor's refresh cycle correctly.

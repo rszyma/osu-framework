@@ -231,6 +231,16 @@ namespace osu.Framework.Platform.SDL3
 
         public IBindable<bool> IsActive => isActive;
 
+        private volatile bool occluded;
+
+        /// <summary>
+        /// Whether the compositor reported that no part of the window can be seen, for example on another workspace.
+        /// </summary>
+        /// <remarks>
+        /// Only on Wayland, from the suspended state of the window. niri and KWin do not set it while the window is captured.
+        /// </remarks>
+        internal bool Occluded => IsWayland && occluded;
+
         /// <summary>
         /// Whether the mouse cursor is inside the window.
         /// </summary>
@@ -557,6 +567,14 @@ namespace osu.Framework.Platform.SDL3
                 case SDL_EventType.SDL_EVENT_WINDOW_MINIMIZED:
                 case SDL_EventType.SDL_EVENT_WINDOW_FOCUS_LOST:
                     Focused = false;
+                    break;
+
+                case SDL_EventType.SDL_EVENT_WINDOW_OCCLUDED:
+                    occluded = true;
+                    break;
+
+                case SDL_EventType.SDL_EVENT_WINDOW_EXPOSED:
+                    occluded = false;
                     break;
 
                 case SDL_EventType.SDL_EVENT_WINDOW_CLOSE_REQUESTED:
