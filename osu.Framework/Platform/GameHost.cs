@@ -545,12 +545,26 @@ namespace osu.Framework.Platform
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 
+        private readonly BindableBool framePacingActive = new BindableBool();
+
+        /// <summary>
+        /// Whether frame pacing sets the frame rate, so that <see cref="FrameworkSetting.FrameSync"/> has no effect.
+        /// Changes on the update thread, at most once, soon after the window gets the focus for the first time.
+        /// </summary>
+        public IBindable<bool> FramePacingActive => framePacingActive;
+
+        /// <summary>
+        /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
+        /// and the other limiters would only slow down the update thread.
+        /// </summary>
+        private FrameSync effectiveFrameSync => framePacing != null ? FrameSync.Unlimited : frameSyncMode.Value;
+
         /// <summary>
         /// Returns the frame pacing for this frame, or <c>null</c> when frames are not paced.
         /// </summary>
-        private WaylandFramePacing getFramePacing(bool isVrr)
+        private WaylandFramePacing getFramePacing()
         {
-            if (!frame_pacing_enabled || isVrr || Renderer.VerticalSync || !IsActive.Value)
+            if (!frame_pacing_enabled || !IsActive.Value)
                 return null;
 
             if (!framePacingCreated)
@@ -563,9 +577,19 @@ namespace osu.Framework.Platform
                 Logger.Log(framePacing != null
                     ? "Pacing draw frames to the display with Wayland presentation feedback."
                     : "Frame pacing needs Wayland, OpenGL and the presentation-time protocol, so frames are not paced.");
+
+                if (framePacing != null)
+                {
+                    UpdateThread.Scheduler.Add(() =>
+                    {
+                        updateFrameSyncMode();
+                        framePacingActive.Value = true;
+                    });
+                }
             }
 
-            return framePacing;
+            // Vertical sync from the settings stays on until the update thread applied the change above.
+            return Renderer.VerticalSync ? null : framePacing;
         }
 
         protected virtual void DrawFrame()
@@ -573,7 +597,7 @@ namespace osu.Framework.Platform
             Debug.Assert(Window != null);
 
             bool willDraw = Root != null && ExecutionState == ExecutionState.Running && Window.WindowState != WindowState.Minimised;
-            var pacing = willDraw ? getFramePacing(frameSyncMode.Value == FrameSync.VSyncVRR) : null;
+            var pacing = willDraw ? getFramePacing() : null;
 
             if (willDraw && pacing == null)
                 framePacing?.FrameNotPaced();
@@ -595,7 +619,7 @@ namespace osu.Framework.Platform
 
             // Do *not* allow tearing when VRR enabled, not even in fullscreen via mechanisms like FifoRelaxed, to ensure we can pace
             // the monitor's refresh cycle correctly.
-            bool isVrr = frameSyncMode.Value == FrameSync.VSyncVRR;
+            bool isVrr = effectiveFrameSync == FrameSync.VSyncVRR;
             Renderer.AllowTearing = windowMode.Value == WindowMode.Fullscreen && !isVrr;
 
             TripleBuffer<DrawNode>.Buffer buffer;
@@ -1488,7 +1512,7 @@ namespace osu.Framework.Platform
 
             setVSyncMode();
 
-            switch (frameSyncMode.Value)
+            switch (effectiveFrameSync)
             {
                 case FrameSync.VSync:
                     drawLimiter = int.MaxValue;
@@ -1561,7 +1585,7 @@ namespace osu.Framework.Platform
         {
             if (Window == null) return;
 
-            DrawThread.Scheduler.Add(() => Renderer.VerticalSync = frameSyncMode.Value == FrameSync.VSync || frameSyncMode.Value == FrameSync.VSyncVRR);
+            DrawThread.Scheduler.Add(() => Renderer.VerticalSync = effectiveFrameSync == FrameSync.VSync || effectiveFrameSync == FrameSync.VSyncVRR);
         }
 
         /// <summary>

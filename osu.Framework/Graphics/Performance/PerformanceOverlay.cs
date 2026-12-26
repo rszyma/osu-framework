@@ -35,6 +35,7 @@ namespace osu.Framework.Graphics.Performance
         private TextFlowContainer? infoText;
 
         private Bindable<FrameSync> configFrameSync = null!;
+        private IBindable<bool> framePacingActive = null!;
         private Bindable<ExecutionMode> configExecutionMode = null!;
         private Bindable<WindowMode> configWindowMode = null!;
 
@@ -69,6 +70,9 @@ namespace osu.Framework.Graphics.Performance
 
             configFrameSync = config.GetBindable<FrameSync>(FrameworkSetting.FrameSync);
             configFrameSync.BindValueChanged(_ => updateInfoText());
+
+            framePacingActive = host.FramePacingActive.GetBoundCopy();
+            framePacingActive.BindValueChanged(_ => updateInfoText());
 
             configExecutionMode = config.GetBindable<ExecutionMode>(FrameworkSetting.ExecutionMode);
             configExecutionMode.BindValueChanged(_ => updateInfoText());
@@ -227,7 +231,7 @@ namespace osu.Framework.Graphics.Performance
             infoText.NewLine();
 
             addHeader("Limiter:");
-            addValue(configFrameSync.ToString());
+            addValue(framePacingActive.Value ? "Frame pacing" : configFrameSync.ToString());
             addHeader("Execution:");
             addValue(configExecutionMode.ToString());
             addHeader("Mode:");

@@ -76,7 +76,7 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             pacer = new FramePacer(readyTimesReported: readyWatcher != null)
             {
-                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 0,
+                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 1,
             };
 
             onDeadline = (_, deadline) => pacer.DeadlineReported(deadline, Now());
