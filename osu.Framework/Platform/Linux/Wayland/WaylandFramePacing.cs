@@ -69,6 +69,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// What the update thread did during the update frame in each buffer. Only filled for <see cref="frameLog"/>.
         /// </summary>
         private readonly ThreadTimes?[] updateThreadTimes = new ThreadTimes?[TripleBuffer<DrawNode>.BUFFER_COUNT];
+        private readonly long?[] updateGameTimes = new long?[TripleBuffer<DrawNode>.BUFFER_COUNT];
 
         private ulong swappingFrame;
         private long lastLog = -1;
@@ -230,6 +231,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             long now = Now();
             updateFrameEnds[buffer] = now;
             updateThreadTimes[buffer] = frameLog?.UpdateThreadTimes();
+            updateGameTimes[buffer] = frameLog?.GameTime;
             updateWaker?.FrameFinished(started, now);
         }
 
@@ -241,7 +243,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             if (pacer.NextIsPrimary && updateFrameStarts[buffer] > 0)
                 pacer.Statistics.RecordUpdateAge(Now() - updateFrameStarts[buffer]);
 
-            frameLog?.UpdateFrameTaken(updateFrameStarts[buffer], updateFrameEnds[buffer], updateThreadTimes[buffer]);
+            frameLog?.UpdateFrameTaken(updateFrameStarts[buffer], updateFrameEnds[buffer], updateThreadTimes[buffer], updateGameTimes[buffer]);
         }
 
         /// <summary>

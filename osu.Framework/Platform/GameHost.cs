@@ -553,6 +553,13 @@ namespace osu.Framework.Platform
                 frameLog.StateChanged(WaylandFramePacing.Now(), state);
         }
 
+        /// <summary>
+        /// Writes to the frame log which time of the game's clock the current update frame shows, so that tools can tell whether it moves evenly.
+        /// Call on the update thread. Does nothing without a frame log.
+        /// </summary>
+        /// <param name="milliseconds">The time, such as the position in the song.</param>
+        public void LogGameTime(double milliseconds) => frameLog?.GameTimeChanged(milliseconds);
+
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 

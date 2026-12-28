@@ -41,7 +41,9 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// <c>update_cpu</c>, <c>update_wait</c>, <c>update_gc</c>: how long the update thread ran on a CPU between <c>update</c> and <c>update_end</c>,
     /// how long it was ready but waited for a CPU, and how long garbage collections paused it. It slept for the rest.
     /// <c>draw_cpu</c>, <c>draw_wait</c>, <c>draw_gc</c>: the same for the draw thread, between <c>draw</c> and <c>swap</c>. It also sleeps there when it waits for an update frame.
-    /// <c>start_wait</c>: how long the draw thread waited for a CPU before <c>draw</c>, after the sleep of the frame pacing. All are durations.</item>
+    /// <c>start_wait</c>: how long the draw thread waited for a CPU before <c>draw</c>, after the sleep of the frame pacing. All are durations.
+    /// <c>game_time</c>: the time of the game's own clock which the frame shows, as reported with <see cref="GameHost.LogGameTime"/>, such as the position in the song. It can be negative.
+    /// null when the game reported none for the update frame.</item>
     /// <item><c>late</c>: the frames planned to be shown which never were, as they were too late and a newer one replaced them.
     /// Besides the steps above, <c>planned</c>: when the draw thread was to start, <c>target</c>: when the GPU was to be finished,
     /// <c>vblank</c>: when the frame was to be shown.</item>
@@ -102,6 +104,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         private int pressesDropped;
         private long updateFrameStart;
         private ThreadTimes? updateThreadStart;
+        private long? gameTime;
 
         /// <summary>
         /// The states since the last line was closed, after the one which the game was in then. Also the lock for itself.
@@ -146,7 +149,16 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             updateFrameStart = time;
             updateThreadStart = time > 0 ? ThreadTimes.Read() : null;
+            gameTime = null;
         }
+
+        /// <summary>
+        /// The time of the game's clock in the current update frame, if the game reported one.
+        /// </summary>
+        public long? GameTime => gameTime;
+
+        /// <param name="milliseconds">The time of the game's clock in the current update frame.</param>
+        public void GameTimeChanged(double milliseconds) => gameTime = double.IsFinite(milliseconds) ? (long)(milliseconds * 1_000_000) : null;
 
         /// <summary>
         /// What the update thread did since the current update frame started.
@@ -237,8 +249,10 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// <param name="started">When the update frame started.</param>
         /// <param name="finished">When it finished.</param>
         /// <param name="updateThread">What the update thread did in between.</param>
-        public void UpdateFrameTaken(long started, long finished, ThreadTimes? updateThread = null)
+        /// <param name="gameTime">The time of the game's clock in it.</param>
+        public void UpdateFrameTaken(long started, long finished, ThreadTimes? updateThread = null, long? gameTime = null)
         {
+            drawing.GameTime = gameTime;
             drawing.Update = started;
             drawing.UpdateEnd = finished;
             drawing.UpdateThread = updateThread;
@@ -564,6 +578,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             writeDuration(json, "draw_wait", frame.DrawThread?.Waited);
             writeDuration(json, "draw_gc", frame.DrawThread?.Collected);
             writeDuration(json, "start_wait", frame.Slept?.Waited);
+            writeDuration(json, "game_time", frame.GameTime);
         }
 
         private static void writeDuration(Utf8JsonWriter json, string name, long? duration)
@@ -610,6 +625,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             public bool? Primary;
             public FramePlan Plan;
             public ThreadTimes? UpdateThread, DrawThread, Slept;
+            public long? GameTime;
         }
 
         private struct Press

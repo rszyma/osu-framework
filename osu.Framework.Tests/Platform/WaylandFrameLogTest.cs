@@ -34,7 +34,7 @@ namespace osu.Framework.Tests.Platform
         /// <summary>
         /// How frames look when the kernel does not tell what the threads did.
         /// </summary>
-        private const string no_times = "\"update_cpu\":null,\"update_wait\":null,\"update_gc\":null,\"draw_cpu\":null,\"draw_wait\":null,\"draw_gc\":null,\"start_wait\":null";
+        private const string no_times = "\"update_cpu\":null,\"update_wait\":null,\"update_gc\":null,\"draw_cpu\":null,\"draw_wait\":null,\"draw_gc\":null,\"start_wait\":null,\"game_time\":null";
 
         private string? previousVariable;
         private string directory = null!;
@@ -153,6 +153,34 @@ namespace osu.Framework.Tests.Platform
 
             Assert.That(new[] { "update_cpu", "update_wait", "update_gc", "draw_cpu", "draw_wait", "draw_gc", "start_wait" }.Select(name => (long)frame[name]!),
                 Is.EqualTo(new long[] { 4, 5, 6, 7, 8, 9, 2 }));
+        }
+
+        [Test]
+        public void TestGameTime()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+
+                log.UpdateFrameStarted(start);
+                log.GameTimeChanged(-1234.5);
+                long? first = log.GameTime;
+                log.UpdateFrameStarted(start + refresh);
+                long? second = log.GameTime;
+
+                foreach ((ulong frame, long? time) in new[] { (0ul, first), (1ul, second) })
+                {
+                    log.DrawStarted(start + 30, true);
+                    log.UpdateFrameTaken(start + 10, start + 20, gameTime: time);
+                    log.SwapCalled(frame, start + 50);
+                    log.Presented(frame, start + 70, refresh, true);
+                }
+
+                closeLine(log, start + 2 * WaylandFrameLogTest.second, 2);
+            }
+
+            // Not the time of the update frame before, when the game reported none.
+            Assert.That(readLines()[1]["frames"]!.Select(f => (long?)f["game_time"]), Is.EqualTo(new long?[] { -1_234_500_000, null }));
         }
 
         [Test]
