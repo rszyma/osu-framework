@@ -14,37 +14,31 @@ namespace osu.Framework.Timing
     /// Without pacing, a game drawing faster than the display refreshes shows whichever frame was newest at the compositor's deadline,
     /// which was drawn anywhere up to one draw frame earlier. In fast movement that changing age shows as uneven steps.
     ///
-    /// The pacer splits each refresh into <see cref="FramesPerRefresh"/> evenly spaced slots and draws one frame per slot.
-    /// The frame of the last slot (the primary) is planned to be ready <see cref="Lead"/> before the vblank, so the compositor shows it,
-    /// and every shown frame has the same age. The frames of the earlier slots are backups: when a primary is late,
-    /// the compositor shows the backup before it, which is only one slot older, instead of showing the previous refresh's frame again.
-    /// There are as many slots as the frame limiter allows and the CPU and the GPU keep up with: slots are removed as soon as
-    /// the last quarter second shows they do not fit into 90% of a refresh, and added one at a time while the last second shows
-    /// they fit into 80%. One frame per refresh stays paced as long as frames fit into a refresh at all, as that is still
-    /// steadier than unpaced frames; only when they do not are frames not paced.
+    /// The pacer draws one frame per refresh, planned to be ready <see cref="Lead"/> before the vblank, so that the compositor shows it,
+    /// and every shown frame has the same age. More frames would not make the shown one newer, and a compositor which composites
+    /// right after a vblank would take the first of them, so that the newest waits for almost a whole refresh.
+    /// Frames are not paced while the CPU or the GPU needs more than a refresh for each (see <see cref="KeepsUp"/>).
     ///
     /// A frame is planned to take <see cref="DrawTime"/>, from when it was planned to start until the GPU finished it, so that it also covers
     /// how late the draw thread wakes up: a peak follower of the recent frames,
     /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
     /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
     /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
-    /// The margin is learned like the lead, aiming at one late primary per <see cref="target_late_interval"/>: each slightly late primary
-    /// whose vblank showed nothing new, or a backup, raises it by <see cref="lead_step"/>, and in between it comes down slowly.
-    /// So it is only as long as the frame times vary. Backups do not replace it: each one shown is a visible step in age,
-    /// up to half a refresh with two frames per refresh.
+    /// The margin is learned like the lead, aiming at one late frame per <see cref="target_late_interval"/>: each slightly late frame
+    /// whose vblank showed nothing new raises it by <see cref="lead_step"/>, and in between it comes down slowly.
+    /// So it is only as long as the frame times vary.
     /// It is a share of the draw time, as slower frames also vary more: it shrinks at once when the frames get lighter.
     /// Hitches do not change it, as no reasonable margin covers them.
     ///
     /// The lead covers how long before the vblank the compositor takes the frame. It is learned from the presentation feedback,
-    /// aiming at one missed primary per <see cref="target_miss_interval"/>: each primary which was ready on time but missed its vblank
+    /// aiming at one missed vblank per <see cref="target_miss_interval"/>: each frame which was ready on time but missed its vblank
     /// raises the lead by <see cref="lead_step"/>, and in between it comes down slowly, so it stays just above what the compositor needs.
-    /// A miss costs one slot of age for one refresh. Primaries which missed because they were ready later than planned
+    /// A miss repeats the frame before for one refresh. Frames which missed because they were ready later than planned
     /// (slower than the draw time) or after their vblank (hitches) do not change the lead, as no reasonable lead would have helped,
     /// nor do misses right after pacing (re)started, while frames from before can still be queued.
-    /// Nor do slips of the compositor: a vblank which showed nothing new, although the newest frame ready for it (the backup before
-    /// the missed primary, if any, which was ready a slot earlier) had more spare time than a primary which made its vblank within
+    /// Nor do slips of the compositor: a vblank which showed nothing new, although the frame for it had more spare time than one which made its vblank within
     /// the last second. The compositor or the driver missed that vblank, not the frame, and no lead helps against that.
-    /// The same for a primary whose vblank showed an older frame which was itself shown later than planned: the compositor was still
+    /// The same for a frame whose vblank showed an older frame which was itself shown later than planned: the compositor was still
     /// a refresh behind.
     /// A burst of misses which raised the lead by <see cref="burst_rise"/> or more, each less than <see cref="burst_window"/> after the one before,
     /// shows that the compositor's deadline jumped, as when it composites for a moment at a scene change, or right after the game came back.
@@ -54,20 +48,20 @@ namespace osu.Framework.Timing
     /// may come back down gradually) raises the lead as usual and pauses the return, twice as long after each such miss.
     /// The return ends when the pause would be longer than <see cref="target_miss_interval"/>, so a lasting jump costs only a few more misses.
     /// A single miss never starts a return, so that the lead does not keep going back to a lead which just missed.
-    /// A frame (primary or backup) shown at an earlier vblank than planned, although it was ready about when planned,
+    /// A frame shown at an earlier vblank than planned, although it was ready about when planned,
     /// shows that the lead is too long, so it comes down by <see cref="lead_step"/>. A frame ready much earlier than planned
     /// (faster than the draw time, as right after a hitch) says nothing about the lead.
     ///
     /// When the compositor reports its deadline for each frame (see <see cref="DeadlineReported"/>), the lead is never shorter than
     /// the longest deadline of the last <see cref="load_window"/>: the misses which teach the lead then only cover what the deadline does not,
     /// and the lead does not need misses to follow the deadline when it changes.
-    /// A primary which was ready before the deadline and still missed was on time: the compositor or the display missed it,
+    /// A frame which was ready before the deadline and still missed was on time: the compositor or the display missed it,
     /// so it counts as a slip. With VRR, raising the lead for such misses would even cause more of them: a frame which is ready
     /// before the previous one was shown can only be composited after that, which stretches the refresh.
-    /// But when more of these primaries missed than made it during the last second, the reported deadline is too short.
+    /// But when more of these frames missed than made it during the last second, the reported deadline is too short.
     /// The lead then learns from such misses too, until it came back down to the deadline without them.
     ///
-    /// A primary can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
+    /// A frame can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
     /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones.
     /// It is not part of the draw time, and no miss which it can have caused changes the lead or the margin,
     /// as otherwise all frames would start earlier for the few which wait.
@@ -150,26 +144,25 @@ namespace osu.Framework.Timing
         private const long settle_time = 500_000_000;
 
         /// <summary>
-        /// How long the spare time of primaries which made their vblank is remembered, to recognise slips of the compositor.
+        /// How long the spare time of frames which made their vblank is remembered, to recognise slips of the compositor.
         /// </summary>
         private const long slip_memory = 1_000_000_000;
 
         /// <summary>
-        /// How much more spare time than a recent primary which made it a missed primary needs to count as a slip.
+        /// How much more spare time than a recent frame which made its vblank a missed one needs to count as a slip.
         /// </summary>
         private const long slip_margin = 100_000;
 
         /// <summary>
-        /// How long primaries must keep missing before the reported deadline counts as too short, so that a short hitch does not.
+        /// How long frames must keep missing before the reported deadline counts as too short, so that a short hitch does not.
         /// </summary>
         private const long deadline_distrust_time = 100_000_000;
 
-        private const int max_frames_per_refresh = 8;
         private const int max_frames_in_flight = 64;
         private const long load_window = 1_000_000_000;
 
         /// <summary>
-        /// The recent frames by which slots are removed, so that a sudden heavier scene does not queue frames for long.
+        /// The recent frames which decide whether pacing stops, so that a sudden heavier scene does not queue frames for long.
         /// </summary>
         private const long short_load_window = 250_000_000;
         private const long load_update_interval = 100_000_000;
@@ -178,7 +171,7 @@ namespace osu.Framework.Timing
 
         /// <summary>
         /// How long recent frames occupied the CPU (until their swap returned) and the GPU (not counting time waiting for the frame before).
-        /// One frame per slot keeps up when both fit into a slot.
+        /// The frames keep up when both fit into a refresh.
         /// </summary>
         private readonly Queue<(long At, long Time)> cpuTimes = new Queue<(long, long)>(), gpuTimes = new Queue<(long, long)>();
 
@@ -195,12 +188,12 @@ namespace osu.Framework.Timing
         private readonly Dictionary<ulong, PacedFrame> inFlight = new Dictionary<ulong, PacedFrame>();
 
         /// <summary>
-        /// When recent primaries made their vblank, and how long before it they were ready.
+        /// When recent frames made their vblank, and how long before it they were ready.
         /// </summary>
         private readonly Queue<(long At, long Spare)> recentHits = new Queue<(long, long)>();
 
         /// <summary>
-        /// How many recent primaries which made their vblank are remembered.
+        /// How many recent frames which made their vblank are remembered.
         /// </summary>
         internal int RememberedHits => recentHits.Count;
 
@@ -215,7 +208,7 @@ namespace osu.Framework.Timing
         private long deadline;
 
         /// <summary>
-        /// When recent primaries missed their vblank although they were ready before the reported deadline.
+        /// When recent frames missed their vblank although they were ready before the reported deadline.
         /// </summary>
         private readonly Queue<long> missesBeforeDeadline = new Queue<long>();
 
@@ -226,8 +219,6 @@ namespace osu.Framework.Timing
 
         private long lastVblank = -1;
         private long refreshInterval;
-        private double maximumRate = double.MaxValue;
-        private int maximumFramesPerRefresh = max_frames_per_refresh;
 
         private long lead = initial_lead;
         private long leadUpdated = -1;
@@ -257,7 +248,7 @@ namespace osu.Framework.Timing
         private double drawMarginShare;
 
         /// <summary>
-        /// How long frames were paced since the last late primary which raised the margin.
+        /// How long frames were paced since the last late frame which raised the margin.
         /// </summary>
         private long pacedWithoutLate;
 
@@ -268,7 +259,7 @@ namespace osu.Framework.Timing
         private long lastShownAge = -1;
 
         /// <summary>
-        /// When frames started to be paced with the current number of slots, or -1 when they are not paced.
+        /// When frames started to be paced, or -1 when they are not paced.
         /// </summary>
         private long pacedSince = -1;
 
@@ -295,12 +286,12 @@ namespace osu.Framework.Timing
         public long RefreshInterval => refreshInterval;
 
         /// <summary>
-        /// How many frames are paced per refresh, or 0 when frames are not paced because not even one per refresh keeps up.
+        /// Whether the CPU and the GPU keep up with one frame per refresh. When not, frames are not paced.
         /// </summary>
-        public int FramesPerRefresh { get; private set; } = 1;
+        public bool KeepsUp { get; private set; } = true;
 
         /// <summary>
-        /// How long before its vblank the primary frame should be ready.
+        /// How long before its vblank a frame should be ready.
         /// </summary>
         public long Lead => refreshInterval > 0 ? Math.Min(effectiveLead, refreshInterval) : effectiveLead;
 
@@ -345,25 +336,6 @@ namespace osu.Framework.Timing
         public PacerStatistics Statistics;
 
         /// <summary>
-        /// The highest draw rate the frame limiter allows, in frames per second. 0 or less means no limit.
-        /// </summary>
-        public double MaximumRate
-        {
-            set => maximumRate = value > 0 ? value : double.MaxValue;
-        }
-
-        /// <summary>
-        /// At most this many frames per refresh, below what the frame limiter allows. 0 or less means no cap.
-        /// </summary>
-        /// <remarks>
-        /// With VRR, a late primary without a backup delays its vblank by how late it is, which can cost less than a backup a slot older.
-        /// </remarks>
-        public int MaximumFramesPerRefresh
-        {
-            set => maximumFramesPerRefresh = value > 0 ? Math.Min(value, max_frames_per_refresh) : max_frames_per_refresh;
-        }
-
-        /// <summary>
         /// Returns when the next frame should start. When frames are not paced, this is <paramref name="now"/>.
         /// </summary>
         public long NextFrameStart(long now)
@@ -382,36 +354,30 @@ namespace osu.Framework.Timing
                 deadline = deadlines.Count > 0 ? deadlines.Max(d => d.Time) : 0;
             }
 
-            int slotsBefore = FramesPerRefresh;
-            updateFramesPerRefresh(now);
+            updateKeepsUp(now);
 
-            int slots = FramesPerRefresh;
-
-            if (slots == 0)
+            if (!KeepsUp)
             {
                 pacedSince = -1;
                 return now;
             }
 
             // Also after a pause, such as while the window was not focused.
-            if (pacedSince < 0 || slots != slotsBefore || now - lastPlanned > settle_time)
+            if (pacedSince < 0 || now - lastPlanned > settle_time)
                 pacedSince = now;
 
             lastPlanned = now;
 
-            long slot = refreshInterval / slots;
             long draw = DrawTime;
             long currentLead = Lead;
 
-            // The earliest a frame can be ready, and never two frames for one slot.
-            long earliest = Math.Max(now + draw, lastTarget == long.MinValue ? long.MinValue : lastTarget + slot / 2 + 1);
+            // The earliest a frame can be ready, and never two frames for one vblank.
+            long earliest = Math.Max(now + draw, lastTarget == long.MinValue ? long.MinValue : lastTarget + refreshInterval / 2 + 1);
 
-            // The first vblank whose primary can still be ready in time, and the earliest of its slots which can.
+            // The first vblank which a frame can still be ready for in time.
             long vblanks = divideRoundingUp(earliest - (lastVblank - currentLead), refreshInterval);
             long vblank = lastVblank + vblanks * refreshInterval;
-            long primary = vblank - currentLead;
-            long earlierSlots = Math.Min(slots - 1, (primary - earliest) / slot);
-            long target = primary - earlierSlots * slot;
+            long target = vblank - currentLead;
 
             // The margin only moves the start, so that it never makes a frame skip a vblank.
             long start = Math.Max(now, target - draw - DrawMargin);
@@ -421,12 +387,10 @@ namespace osu.Framework.Timing
                 Target = target,
                 PlannedStart = start,
                 Vblank = vblank,
-                Primary = earlierSlots == 0,
                 Lead = currentLead,
                 DrawMargin = DrawMargin,
                 DrawMarginShare = drawMarginShare,
                 Settling = now - pacedSince < settle_time,
-                BackupSpacing = slots > 1 ? slot : 0,
             };
 
             return start;
@@ -438,11 +402,6 @@ namespace osu.Framework.Timing
         public bool NextIsPaced => planned != null;
 
         /// <summary>
-        /// Whether the frame planned by <see cref="NextFrameStart"/> is the last one for its vblank, so that it is the one to be shown.
-        /// </summary>
-        public bool NextIsPrimary => planned?.Primary == true;
-
-        /// <summary>
         /// The plan for the next frame, all 0 when it is not paced.
         /// </summary>
         public FramePlan NextPlan => planned == null ? default : new FramePlan(planned.PlannedStart, planned.Target, planned.Vblank);
@@ -452,7 +411,7 @@ namespace osu.Framework.Timing
         /// at <paramref name="now"/>. This is <paramref name="now"/> when it must not wait.
         /// </summary>
         public long UpdateWaitEnd(long now) =>
-            planned?.Primary == true && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
+            planned != null && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
 
         /// <summary>
         /// The frame started drawing at <paramref name="now"/>, after it waited <paramref name="updateWait"/> for an update frame.
@@ -558,12 +517,7 @@ namespace osu.Framework.Timing
                 shown.PresentedAt = presentationTime;
 
                 if (shown.Target >= 0 && shown.Vblank > presentationTime + refresh / 2)
-                {
-                    shown.ShownEarly = true;
-
-                    if (shown.Primary)
-                        shown.Outcome = PrimaryOutcome.Early;
-                }
+                    shown.Outcome = FrameOutcome.Early;
 
                 if (shown.Start >= 0)
                     Statistics.RecordShownAge(presentationTime - shown.Start, ref lastShownAge);
@@ -572,30 +526,30 @@ namespace osu.Framework.Timing
                     descend(presentationTime);
             }
 
-            // Which primaries made their vblank: presentations arrive in vblank order, so a primary of an earlier vblank
-            // which was not shown there missed it, and at this vblank the primary made it only if it is the frame shown.
+            // Which frames made their vblank: presentations arrive in vblank order, so a frame of an earlier vblank
+            // which was not shown there missed it, and at this vblank its frame made it only if it is the one shown.
             long tolerance = refresh / 2;
             List<ulong>? resolved = null;
 
             foreach (var (number, paced) in inFlight)
             {
-                if (!paced.Primary || paced.Outcome != PrimaryOutcome.Unknown)
+                if (paced.Target < 0 || paced.Outcome != FrameOutcome.Unknown)
                     continue;
 
                 if (paced.Vblank < presentationTime - tolerance)
                 {
-                    // Nothing of this game was shown at its vblank (no backup either).
-                    paced.Outcome = PrimaryOutcome.Missed;
+                    // Nothing of this game was shown at its vblank.
+                    paced.Outcome = FrameOutcome.Missed;
                     paced.NothingShown = true;
                 }
                 else if (paced.Vblank <= presentationTime + tolerance)
                 {
-                    // A newer frame shown at a primary's vblank was planned for a later one, or not paced: that says nothing.
-                    paced.Outcome = number == frame ? PrimaryOutcome.Made : number > frame ? PrimaryOutcome.Missed : PrimaryOutcome.NoInformation;
+                    // A newer frame shown at its vblank was planned for a later one, or not paced: that says nothing.
+                    paced.Outcome = number == frame ? FrameOutcome.Made : number > frame ? FrameOutcome.Missed : FrameOutcome.NoInformation;
 
                     if (number == frame && presentationTime > paced.Vblank + stretchTolerance(refresh))
                     {
-                        paced.Outcome = PrimaryOutcome.Missed;
+                        paced.Outcome = FrameOutcome.Missed;
                         paced.Stretched = true;
                     }
 
@@ -653,46 +607,37 @@ namespace osu.Framework.Timing
             if (paced.Ready < 0)
                 return;
 
-            if (paced.Primary)
+            if (paced.Target < 0)
             {
-                if (paced.Outcome == PrimaryOutcome.Unknown)
+                if (paced.PresentedAt < 0 && !paced.WasDiscarded)
                     return;
 
                 inFlight.Remove(frame);
-
-                if (paced.ShownEarly)
-                    onEarly(paced);
-
-                switch (paced.Outcome)
-                {
-                    case PrimaryOutcome.Made:
-                        Statistics.PrimaryMade++;
-                        recentHits.Enqueue((paced.Vblank, paced.Vblank - paced.Ready));
-                        forgetOldHits(paced.Vblank);
-                        break;
-
-                    case PrimaryOutcome.Missed:
-                        onPrimaryMissed(paced);
-                        break;
-
-                    case PrimaryOutcome.Early:
-                        // Already handled when it was shown.
-                        break;
-                }
-
+                Statistics.Unpaced++;
                 return;
             }
 
-            if (paced.PresentedAt < 0 && !paced.WasDiscarded)
+            if (paced.Outcome == FrameOutcome.Unknown)
                 return;
 
             inFlight.Remove(frame);
 
-            if (paced.ShownEarly)
-                onEarly(paced);
+            switch (paced.Outcome)
+            {
+                case FrameOutcome.Made:
+                    Statistics.Made++;
+                    recentHits.Enqueue((paced.Vblank, paced.Vblank - paced.Ready));
+                    forgetOldHits(paced.Vblank);
+                    break;
 
-            if (paced.Target < 0)
-                Statistics.Unpaced++;
+                case FrameOutcome.Missed:
+                    onMissed(paced);
+                    break;
+
+                case FrameOutcome.Early:
+                    onEarly(paced);
+                    break;
+            }
         }
 
         /// <summary>
@@ -716,12 +661,12 @@ namespace osu.Framework.Timing
                 lead = Math.Max(0, lead - lead_step);
         }
 
-        private void onPrimaryMissed(PacedFrame paced)
+        private void onMissed(PacedFrame paced)
         {
             long spare = paced.Vblank - paced.Ready;
             long now = Math.Max(paced.Ready, paced.Vblank);
 
-            Statistics.PrimaryMissed++;
+            Statistics.Missed++;
             Statistics.LastMiss = new PacerMiss(spare, paced.Start >= 0 ? paced.Ready - paced.Start : 0, paced.Start >= 0 ? paced.Start - paced.DrawStart : 0);
 
             if (spare < 0 || paced.Ready > paced.Target + late_tolerance)
@@ -729,7 +674,7 @@ namespace osu.Framework.Timing
                 // Ready after its vblank, or later than planned: the frame's own fault.
                 Statistics.LateFrames++;
 
-                if (paced.NothingShown || paced.BackupSpacing > 0)
+                if (paced.NothingShown)
                     onLate(paced);
 
                 return;
@@ -749,7 +694,7 @@ namespace osu.Framework.Timing
                 return;
             }
 
-            if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare + paced.BackupSpacing)))
+            if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare)))
             {
                 Statistics.Slips++;
                 return;
@@ -793,7 +738,7 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
-        /// A primary was ready later than planned, and a backup or the refresh before was shown instead.
+        /// A frame was ready later than planned, and the one before was shown again instead.
         /// </summary>
         private void onLate(PacedFrame paced)
         {
@@ -816,7 +761,7 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
-        /// Whether most primaries miss although they are ready before the reported deadline, as <paramref name="missed"/> did.
+        /// Whether most frames miss although they are ready before the reported deadline, as <paramref name="missed"/> did.
         /// </summary>
         private bool isDeadlineTooShort(PacedFrame missed)
         {
@@ -838,7 +783,7 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
-        /// Whether a primary with clearly less spare time made its vblank within <see cref="slip_memory"/> before <paramref name="vblank"/>.
+        /// Whether a frame with clearly less spare time made its vblank within <see cref="slip_memory"/> before <paramref name="vblank"/>.
         /// </summary>
         private bool isSlip(long vblank, long spare)
         {
@@ -924,7 +869,7 @@ namespace osu.Framework.Timing
         }
 
         /// <summary>
-        /// A primary shown later than its vblank by more than this, but by less than half a refresh, was waited for by a display with
+        /// A frame shown later than its vblank by more than this, but by less than half a refresh, was waited for by a display with
         /// a variable refresh rate (VRR): with a fixed refresh, frames are shown at a vblank or a whole refresh later.
         /// Such a frame counts as a miss, as otherwise a late frame never misses, the lead keeps coming down,
         /// and frames keep delaying the vblanks, which lowers the refresh rate.
@@ -932,16 +877,12 @@ namespace osu.Framework.Timing
         /// </summary>
         private static long stretchTolerance(long refresh) => Math.Max(min_stretch_tolerance, refresh * 3 / 100);
 
-        private void updateFramesPerRefresh(long now)
+        private void updateKeepsUp(long now)
         {
             if (lastLoadUpdate != long.MinValue && now - lastLoadUpdate < load_update_interval)
                 return;
 
             lastLoadUpdate = now;
-
-            int limit = maximumRate >= double.MaxValue
-                ? maximumFramesPerRefresh
-                : (int)Math.Clamp(Math.Floor(maximumRate * refreshInterval / 1e9 + 1e-6), 1, maximumFramesPerRefresh);
 
             trim(cpuTimes, now);
             trim(gpuTimes, now);
@@ -951,9 +892,9 @@ namespace osu.Framework.Timing
 
             if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
             {
-                // Nothing measured recently (at the start, or after a pause): start from one frame per refresh, and add more as they fit.
+                // Nothing measured recently (at the start, or after a pause): pace until frames turn out to be too slow.
                 CpuCost = GpuCost = 0;
-                FramesPerRefresh = 1;
+                KeepsUp = true;
                 return;
             }
 
@@ -963,23 +904,12 @@ namespace osu.Framework.Timing
             long recentCost = Math.Max(quantile(cpuTimes, 0.9, now - short_load_window), quantile(gpuTimes, 0.9, now - short_load_window));
             long sustainedCost = Math.Max(recentCost, FrameCost);
 
-            // With room to spare, and more room to add a slot again, so that frames near the limit do not switch back and forth.
-            int fits = slotsFitting(recentCost, 9, 10);
-            if (fits == 0 && recentCost <= refreshInterval)
-                fits = 1;
-
-            int fitsEasily = slotsFitting(sustainedCost, 8, 10);
-            if (fitsEasily == 0 && sustainedCost <= refreshInterval * 19 / 20)
-                fitsEasily = 1;
-
-            if (fits < FramesPerRefresh || limit < FramesPerRefresh)
-                FramesPerRefresh = Math.Min(fits, limit);
-            else if (FramesPerRefresh < Math.Min(fitsEasily, limit))
-                FramesPerRefresh++;
+            // With room to spare to start again, so that frames near the limit do not switch back and forth.
+            if (KeepsUp)
+                KeepsUp = recentCost <= refreshInterval;
+            else
+                KeepsUp = sustainedCost <= refreshInterval * 19 / 20;
         }
-
-        private int slotsFitting(long cost, long numerator, long denominator) =>
-            cost <= 0 ? max_frames_per_refresh : (int)Math.Min(max_frames_per_refresh, refreshInterval * numerator / denominator / cost);
 
         private static void record(Queue<(long At, long Time)> samples, long at, long time)
         {
@@ -1013,7 +943,7 @@ namespace osu.Framework.Timing
             return value % divisor != 0 && (value > 0) == (divisor > 0) ? quotient + 1 : quotient;
         }
 
-        private enum PrimaryOutcome
+        private enum FrameOutcome
         {
             Unknown,
             Made,
@@ -1038,11 +968,6 @@ namespace osu.Framework.Timing
             /// The vblank the frame was drawn for.
             /// </summary>
             public long Vblank;
-
-            /// <summary>
-            /// Whether the frame is the last one for its vblank.
-            /// </summary>
-            public bool Primary;
 
             /// <summary>
             /// The lead the frame was planned with.
@@ -1086,7 +1011,6 @@ namespace osu.Framework.Timing
             public long Ready = -1;
             public long PresentedAt = -1;
             public bool WasDiscarded;
-            public bool ShownEarly;
 
             /// <summary>
             /// Whether nothing of this game was shown at the vblank the frame was drawn for.
@@ -1103,16 +1027,12 @@ namespace osu.Framework.Timing
             /// </summary>
             public bool Stretched;
 
-            /// <summary>
-            /// How much earlier the backup before this frame was planned to be ready, or 0 without backups.
-            /// </summary>
-            public long BackupSpacing;
-            public PrimaryOutcome Outcome;
+            public FrameOutcome Outcome;
         }
     }
 
     /// <summary>
-    /// A primary frame which missed its vblank: how long before the vblank it was ready (negative when after), its draw time
+    /// A frame which missed its vblank: how long before the vblank it was ready (negative when after), its draw time
     /// from its actual start, and how late it started.
     /// </summary>
     /// <param name="Start">When the draw thread should start.</param>
@@ -1130,14 +1050,14 @@ namespace osu.Framework.Timing
         public int Shown;
 
         /// <summary>
-        /// Primary frames shown at their vblank.
+        /// Paced frames shown at their vblank.
         /// </summary>
-        public int PrimaryMade;
+        public int Made;
 
         /// <summary>
-        /// Primary frames which missed their vblank, so that a backup (one slot older) or, without backups, the frame before was shown.
+        /// Paced frames which missed their vblank, so that the frame before was shown again.
         /// </summary>
-        public int PrimaryMissed;
+        public int Missed;
 
         /// <summary>
         /// Frames shown at an earlier vblank than planned (the lead was too long).
@@ -1145,22 +1065,22 @@ namespace osu.Framework.Timing
         public int Early;
 
         /// <summary>
-        /// Of <see cref="PrimaryMissed"/>, those which raised the lead.
+        /// Of <see cref="Missed"/>, those which raised the lead.
         /// </summary>
         public int CountedMisses;
 
         /// <summary>
-        /// Of <see cref="PrimaryMissed"/>, those which were ready later than planned or after their vblank.
+        /// Of <see cref="Missed"/>, those which were ready later than planned or after their vblank.
         /// </summary>
         public int LateFrames;
 
         /// <summary>
-        /// Of <see cref="PrimaryMissed"/>, slips of the compositor: nothing new was shown although an earlier primary with less spare time made it.
+        /// Of <see cref="Missed"/>, slips of the compositor: nothing new was shown although an earlier frame with less spare time made it.
         /// </summary>
         public int Slips;
 
         /// <summary>
-        /// Of <see cref="PrimaryMissed"/>, those shown at their vblank, which a display with VRR delayed for them.
+        /// Of <see cref="Missed"/>, those shown at their vblank, which a display with VRR delayed for them.
         /// </summary>
         public int Stretched;
 
@@ -1181,7 +1101,7 @@ namespace osu.Framework.Timing
         public int AgeCount;
 
         /// <summary>
-        /// How long before each primary frame started drawing its update frame started, which is about how old its input is.
+        /// How long before each paced frame started drawing its update frame started, which is about how old its input is.
         /// </summary>
         public long UpdateAgeMin, UpdateAgeMax, UpdateAgeSum;
 

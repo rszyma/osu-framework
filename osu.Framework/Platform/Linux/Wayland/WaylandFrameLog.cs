@@ -37,7 +37,7 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// <c>draw</c>: the draw thread started, with frame pacing after its sleep (it can still wait for an update frame then).
     /// <c>swap</c>: the buffer swap was called. <c>gpu</c>: the GPU finished, as seen by the thread waiting for it, so slightly late.
     /// <c>shown</c>: the presentation time exactly as the compositor sent it.
-    /// <c>primary</c>: whether it was planned as the frame to be shown (true) or as a backup (false), or null when it was not paced.
+    /// <c>paced</c>: whether the frame pacing planned it.
     /// <c>update_cpu</c>, <c>update_wait</c>, <c>update_gc</c>: how long the update thread ran on a CPU between <c>update</c> and <c>update_end</c>,
     /// how long it was ready but waited for a CPU, and how long garbage collections paused it. It slept for the rest.
     /// <c>draw_cpu</c>, <c>draw_wait</c>, <c>draw_gc</c>: the same for the draw thread, between <c>draw</c> and <c>swap</c>. It also sleeps there when it waits for an update frame.
@@ -240,12 +240,12 @@ namespace osu.Framework.Platform.Linux.Wayland
         #region Draw thread
 
         /// <param name="time">When the frame started.</param>
-        /// <param name="primary">Whether the frame is planned to be the one shown, or null when it is not paced.</param>
+        /// <param name="paced">Whether the frame pacing planned the frame.</param>
         /// <param name="plan">What the frame pacing planned for the frame.</param>
         /// <param name="beforeSleep">The times of the draw thread before it slept until the frame.</param>
         /// <param name="drawThread">Its times now.</param>
-        public void DrawStarted(long time, bool? primary, FramePlan plan = default, ThreadTimes? beforeSleep = null, ThreadTimes? drawThread = null)
-            => drawing = new Frame { Draw = time, Primary = primary, Plan = plan, Slept = drawThread - beforeSleep, DrawThread = drawThread };
+        public void DrawStarted(long time, bool paced, FramePlan plan = default, ThreadTimes? beforeSleep = null, ThreadTimes? drawThread = null)
+            => drawing = new Frame { Draw = time, Paced = paced, Plan = plan, Slept = drawThread - beforeSleep, DrawThread = drawThread };
 
         /// <summary>
         /// The current frame draws the update frame which ran at this time (0 when unknown).
@@ -324,8 +324,8 @@ namespace osu.Framework.Platform.Linux.Wayland
             if (pending.Swap <= 0 || pending.Number != frame)
                 return;
 
-            // Backups are discarded all the time.
-            if (pending.Primary == true)
+            // Without pacing, frames are discarded all the time.
+            if (pending.Paced)
             {
                 if (line.LateCount < max_late_frames)
                     line.Late[line.LateCount++] = pending;
@@ -501,10 +501,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 writeSteps(json, frame);
                 writeTime(json, "shown", frame.Shown);
 
-                if (frame.Primary is bool primary)
-                    json.WriteBoolean("primary", primary);
-                else
-                    json.WriteNull("primary");
+                json.WriteBoolean("paced", frame.Paced);
 
                 json.WriteEndObject();
             }
@@ -676,7 +673,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         {
             public ulong Number;
             public long Update, UpdateEnd, Draw, Swap, Gpu, Shown;
-            public bool? Primary;
+            public bool Paced;
             public FramePlan Plan;
             public ThreadTimes? UpdateThread, DrawThread, Slept;
             public long? GameTime;

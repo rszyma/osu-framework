@@ -658,7 +658,7 @@ namespace osu.Framework.Platform
             {
                 if (pacing != null)
                 {
-                    bool paced = pacing.WaitForNextFrame(MaximumDrawHz, executionMode.Value == ExecutionMode.MultiThreaded);
+                    bool paced = pacing.WaitForNextFrame(executionMode.Value == ExecutionMode.MultiThreaded);
 
                     // The pacing sleeps until a paced frame should start, so the frame limiter must not sleep as well.
                     throttlingBeforePacing ??= DrawThread.Clock.Throttling;

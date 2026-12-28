@@ -112,15 +112,14 @@ namespace osu.Framework.Tests.Timing
             private long gpuFree;
             private long lastAge = -1;
 
-            public Simulation(double hz, long latchLead, long gpuTime, long drawTime, bool readyReported = true, int framesPerRefresh = 2,
-                              long initialLead = 1_000_000)
+            public Simulation(double hz, long latchLead, long gpuTime, long drawTime, bool readyReported = true, long initialLead = 1_000_000)
             {
                 refresh = (long)(second / hz);
                 LatchLead = latchLead;
                 this.gpuTime = gpuTime;
                 this.drawTime = drawTime;
                 this.readyReported = readyReported;
-                Pacer = new FramePacer(readyReported, initialLead) { MaximumRate = hz * framesPerRefresh };
+                Pacer = new FramePacer(readyReported, initialLead);
                 now = refresh / 3;
             }
 
@@ -258,8 +257,8 @@ namespace osu.Framework.Tests.Timing
                 Pacer.Statistics = default;
 
                 Total.Shown += s.Shown;
-                Total.PrimaryMade += s.PrimaryMade;
-                Total.PrimaryMissed += s.PrimaryMissed;
+                Total.Made += s.Made;
+                Total.Missed += s.Missed;
                 Total.Early += s.Early;
                 Total.CountedMisses += s.CountedMisses;
                 Total.LateFrames += s.LateFrames;
@@ -269,6 +268,11 @@ namespace osu.Framework.Tests.Timing
             }
         }
 
+        /// <summary>
+        /// The frames which the simulation makes 2 ms slower (1 in 1000), one miss per 10 s by which the lead finds its limit, and a few more.
+        /// </summary>
+        private static double expectedRepeats(double hz, int seconds) => hz * seconds / 1000 + seconds / 10.0 + 10;
+
         [TestCase(180)]
         [TestCase(60)]
         [TestCase(144)]
@@ -277,14 +281,13 @@ namespace osu.Framework.Tests.Timing
             // Takes frames 1.2 ms before the vblank.
             var sim = new Simulation(hz, 1200_000, 800_000, 500_000);
             sim.Run(30 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
 
             var before = sim.Total;
             sim.Run(5 * 60 * second);
 
             Assert.That(sim.Pacer.Lead, Is.InRange(1200_000, 2000_000), "lead");
             Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(60), "misses which raised the lead");
-            Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero, "a backup is shown when a primary misses");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(expectedRepeats(hz, 5 * 60)), "repeats");
         }
 
         [TestCase(60)]
@@ -293,7 +296,7 @@ namespace osu.Framework.Tests.Timing
         {
             // The draw thread wakes up to 0.7 ms late. The draw time counts from the planned start, so it covers that,
             // and frames are not late although the lead stays at the deadline.
-            var sim = new Simulation(hz, 2 * ms, 800_000, 500_000, framesPerRefresh: 1) { WakeJitter = 700_000, ReportDeadline = true };
+            var sim = new Simulation(hz, 2 * ms, 800_000, 500_000) { WakeJitter = 700_000, ReportDeadline = true };
             sim.Run(30 * second);
 
             var before = sim.Total;
@@ -309,7 +312,7 @@ namespace osu.Framework.Tests.Timing
         [TestCase(180, 10, 0.7)]
         [TestCase(60, 1, 0.4)]
         [TestCase(60, 10, 0.4)]
-        public void TestPrimaryWaitsForARunningUpdateFrame(double hz, int framesPerPress, double expectedShare)
+        public void TestFrameWaitsForARunningUpdateFrame(double hz, int framesPerPress, double expectedShare)
         {
             // Update frames which handle a press take 0.33 ms, and start 0.2 to 0.3 ms before the draw.
             var random = new Random(2);
@@ -350,7 +353,7 @@ namespace osu.Framework.Tests.Timing
 
             (Simulation sim, long drawTime, long lead) run(Func<long>? update)
             {
-                var sim = new Simulation(hz, 1400_000, 100_000, 100_000, framesPerRefresh: 1)
+                var sim = new Simulation(hz, 1400_000, 100_000, 100_000)
                 {
                     GpuTail = 30_000, WakeJitter = 60_000, ReportDeadline = true, RunningUpdate = update,
                 };
@@ -376,7 +379,7 @@ namespace osu.Framework.Tests.Timing
         public void TestFramesSlightlySlowerThanTheRecentOnesAreRarelyLate(double hz)
         {
             // Each new slowest frame of the last seconds is late, as the draw time only follows it afterwards.
-            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { GpuTail = 150_000, ReportDeadline = true };
+            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000) { GpuTail = 150_000, ReportDeadline = true };
             sim.Run(60 * second);
 
             var before = sim.Total;
@@ -388,28 +391,10 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hitches + 10 + 60), "repeats");
         }
 
-        [TestCase(45)]
-        [TestCase(60)]
-        [TestCase(180)]
-        public void TestBackupsAreRarelyShown(double hz)
-        {
-            // A backup shown instead of a late primary is a visible step in age, so the margin must cover late primaries here too.
-            var sim = new Simulation(hz, 1200_000, 600_000, 500_000) { GpuTail = 150_000, ReportDeadline = true };
-            sim.Run(60 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
-
-            var before = sim.Total;
-            sim.Run(10 * 60 * second);
-
-            // The simulation makes 1 in 1000 frames 2 ms slower, which no reasonable margin covers.
-            double hitches = hz * 10 * 60 / 1000;
-            Assert.That(sim.Total.LateFrames - before.LateFrames, Is.LessThan(hitches * 1.5 + 30), "late primaries");
-        }
-
         [Test]
         public void TestMarginComesDownWhenFramesGetEven()
         {
-            var sim = new Simulation(60, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { GpuTail = 150_000, ReportDeadline = true };
+            var sim = new Simulation(60, 1800_000, 600_000, 1000_000) { GpuTail = 150_000, ReportDeadline = true };
             sim.Run(5 * 60 * second);
             long before = sim.Pacer.DrawMargin;
             Assert.That(before, Is.GreaterThan(250_000), "margin");
@@ -428,7 +413,7 @@ namespace osu.Framework.Tests.Timing
         public void TestMarginFollowsALighterScene(double hz)
         {
             // Like a map after the song select: the frames take less time, and vary less.
-            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000, framesPerRefresh: 1) { ExtraGpuTime = 4 * ms, GpuTail = 500_000, ReportDeadline = true };
+            var sim = new Simulation(hz, 1800_000, 600_000, 1000_000) { ExtraGpuTime = 4 * ms, GpuTail = 500_000, ReportDeadline = true };
             sim.Run(5 * 60 * second);
             long heavy = sim.Pacer.DrawMargin;
             Assert.That(heavy, Is.GreaterThan(1500_000), "margin in the heavy scene");
@@ -455,8 +440,7 @@ namespace osu.Framework.Tests.Timing
 
             Assert.That(sim.Pacer.Lead + sim.Pacer.DrawMargin, Is.InRange(1200_000, 2250_000), "lead and margin");
             Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(60), "misses which raised the lead");
-            // The margin can make the next backup ready so early that it replaces this primary, about once an hour with frames this uneven.
-            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThanOrEqualTo(1), "repeats");
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(expectedRepeats(180, 5 * 60)), "repeats");
         }
 
         [Test]
@@ -481,7 +465,7 @@ namespace osu.Framework.Tests.Timing
             sim.Run(2 * 60 * second);
 
             Assert.That(sim.Pacer.Lead, Is.InRange(refresh - 500_000, refresh), "lead");
-            Assert.That(sim.Total.Repeats - before.Repeats, Is.Zero);
+            Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(expectedRepeats(hz, 2 * 60)), "repeats");
         }
 
         [Test]
@@ -497,11 +481,11 @@ namespace osu.Framework.Tests.Timing
         [Test]
         public void TestSlowAndVaryingFramesDoNotPushTheLeadUp()
         {
-            // Like an integrated GPU at 180 Hz: 2.7-3.7 ms per frame leaves room for one frame per refresh,
+            // Like an integrated GPU at 180 Hz: 2.7-3.7 ms per frame leave little room,
             // and frames which finish early must not land a refresh early.
-            var sim = new Simulation(180, 1100_000, 2700_000, 500_000, framesPerRefresh: 8) { GpuJitter = 1000_000 };
+            var sim = new Simulation(180, 1100_000, 2700_000, 500_000) { GpuJitter = 1000_000 };
             sim.Run(30 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
 
             var before = sim.Total;
             sim.Run(2 * 60 * second);
@@ -523,8 +507,8 @@ namespace osu.Framework.Tests.Timing
             // Without the deadline, the lead learns it from misses, from 1 ms.
             Assert.That(reported.Pacer.CompositorDeadline, Is.EqualTo(1600_000));
             Assert.That(reported.Pacer.Lead, Is.GreaterThanOrEqualTo(1600_000), "lead");
-            Assert.That(reported.Total.PrimaryMissed, Is.LessThanOrEqualTo(5), "missed primaries");
-            Assert.That(learned.Total.PrimaryMissed, Is.GreaterThan(3 * reported.Total.PrimaryMissed), "missed primaries without the deadline");
+            Assert.That(reported.Total.Missed, Is.LessThanOrEqualTo(5), "missed frames");
+            Assert.That(learned.Total.Missed, Is.GreaterThan(3 * reported.Total.Missed), "missed frames without the deadline");
 
             // Above the deadline, the lead still learns how late the frames are ready, at the usual rate of misses.
             reported.Run(5 * 60 * second);
@@ -535,8 +519,8 @@ namespace osu.Framework.Tests.Timing
         [Test]
         public void TestMissesOfFramesReadyBeforeTheDeadlineDoNotRaiseTheLead()
         {
-            // Many slips with one frame per refresh, too many to tell from recent hits.
-            var sim = new Simulation(180, 1600_000, 800_000, 500_000, framesPerRefresh: 1) { ReportDeadline = true, SlipChance = 0.05 };
+            // Many slips, too many to tell from recent hits.
+            var sim = new Simulation(180, 1600_000, 800_000, 500_000) { ReportDeadline = true, SlipChance = 0.05 };
             sim.Run(60 * second);
 
             Assert.That(sim.Total.Slips, Is.GreaterThan(100), "slips");
@@ -550,48 +534,42 @@ namespace osu.Framework.Tests.Timing
             sim.Run(10 * second);
             Assert.That(sim.Pacer.Lead, Is.GreaterThanOrEqualTo(2500_000));
 
-            // Like niri lowering its headroom: the lead comes down to the new deadline within the window of deadlines.
+            // Like niri lowering its headroom: the deadline is followed at once, and what the lead learned above it comes down at its own pace.
             sim.LatchLead = 1200_000;
             sim.Run(2 * second);
             Assert.That(sim.Pacer.CompositorDeadline, Is.EqualTo(1200_000));
-            Assert.That(sim.Pacer.Lead, Is.LessThan(2500_000));
+            sim.Run(30 * second);
+            Assert.That(sim.Pacer.Lead, Is.LessThan(2000_000));
         }
 
         [Test]
         public void TestTooLongLeadComesDown()
         {
-            // With a lead of nearly a refresh, the next refresh's first frame is ready before this one's deadline and replaces its last frame.
             var sim = new Simulation(180, 1100_000, 800_000, 500_000, initialLead: 5 * ms);
-            sim.Run(1 * second);
-
-            // Down quickly while frames land a refresh early (above 3.9 ms here), then slowly.
-            Assert.That(sim.Total.Early, Is.GreaterThan(0));
-            Assert.That(sim.Pacer.Lead, Is.LessThan(3900_000));
-
             sim.Run(90 * second);
             Assert.That(sim.Pacer.Lead, Is.LessThan(1800_000));
         }
 
         [Test]
-        public void TestStartsFromOneFramePerRefreshAfterAPause()
+        public void TestKeepsPacingAfterAPause()
         {
-            var sim = new Simulation(180, 1100_000, 1600_000, 150_000, framesPerRefresh: 5);
+            var sim = new Simulation(180, 1100_000, 1600_000, 150_000);
             sim.Run(5 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "1.6 ms on the GPU");
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
 
             // A pause, after which nothing was measured for a while.
             sim.Pause(10 * second);
             sim.Run(150 * ms);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.LessThanOrEqualTo(2));
+            Assert.That(sim.Pacer.KeepsUp, Is.True, "nothing measured");
 
             sim.Run(5 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2));
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
         }
 
         [Test]
         public void TestMissesAfterAPauseDoNotRaiseTheLead()
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+            var pacer = new FramePacer(readyTimesReported: true);
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
@@ -607,16 +585,15 @@ namespace osu.Framework.Tests.Timing
             pacer.FrameReady(paced, later + 2 * ms);
             pacer.Presented(paced + 1, later + 50 * ms, 5_556_000, true);
 
-            Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.Missed, Is.EqualTo(1));
             Assert.That(pacer.Lead, Is.EqualTo(lead));
         }
 
-        [TestCase(1)]
-        [TestCase(2)]
-        public void TestFrequentCompositorSlipsDoNotRaiseTheLead(int framesPerRefresh)
+        [Test]
+        public void TestFrequentCompositorSlipsDoNotRaiseTheLead()
         {
             // One slip every 5 s at 180 Hz, more often than the lead aims to miss, as niri's direct scanout did.
-            var sim = new Simulation(180, 1100_000, 800_000, 500_000, framesPerRefresh: framesPerRefresh) { SlipChance = 1.0 / 900 };
+            var sim = new Simulation(180, 1100_000, 800_000, 500_000) { SlipChance = 1.0 / 900 };
             sim.Run(5 * 60 * second);
 
             Assert.That(sim.Pacer.Lead, Is.LessThan(1800_000), "lead");
@@ -642,7 +619,7 @@ namespace osu.Framework.Tests.Timing
             sim.Run(5 * second);
             Assert.That(sim.Pacer.Lead, Is.GreaterThanOrEqualTo(leadBefore - 500_000), "lead");
             Assert.That(sim.Pacer.DrawTime, Is.LessThan(2500_000), "draw time back down");
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(2), "slots back up");
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
         }
 
         [TestCase(180)]
@@ -711,41 +688,21 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Total.CountedMisses - before.CountedMisses, Is.LessThanOrEqualTo(12), "misses which raised the lead");
         }
 
-        [TestCase(1, 1)]
-        [TestCase(4, 4)]
-        [TestCase(8, 5)]
-        public void TestSlotsFollowTheFrameLimiterAndTheLoad(int limit, int expected)
-        {
-            // 0.8 ms on the GPU fits 5 times into 80% of a refresh at 180 Hz, which is needed to add a frame per refresh.
-            var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: limit);
-            sim.Run(10 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(expected));
-        }
-
         [Test]
-        public void TestSlotCapBelowTheFrameLimiter()
-        {
-            var sim = new Simulation(180, 1200_000, 800_000, 500_000, framesPerRefresh: 8);
-            sim.Pacer.MaximumFramesPerRefresh = 1;
-            sim.Run(10 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
-        }
-
-        [Test]
-        public void TestHeavierSceneRemovesSlotsQuickly()
+        public void TestHeavierSceneKeepsPacing()
         {
             // A light loading screen, then a song select which takes 4.2 ms per frame on the GPU.
-            var sim = new Simulation(180, 1100_000, 700_000, 150_000, framesPerRefresh: 5);
+            var sim = new Simulation(180, 1100_000, 700_000, 150_000);
             sim.Run(5 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(5));
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
 
             sim.ExtraGpuTime = 3500_000;
             sim.Run(400 * ms);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1), "one frame per refresh still fits");
+            Assert.That(sim.Pacer.KeepsUp, Is.True, "a frame still fits into a refresh");
 
             var before = sim.Total;
             sim.Run(10 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(20), "repeats");
         }
 
@@ -755,13 +712,19 @@ namespace osu.Framework.Tests.Timing
             // 6 ms on the GPU per frame at 180 Hz: waiting for a vblank would only drop frames.
             var sim = new Simulation(180, 1200_000, 6 * ms, 500_000);
             sim.Run(5 * second);
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.Zero);
+            Assert.That(sim.Pacer.KeepsUp, Is.False);
+            Assert.That(sim.Pacer.NextIsPaced, Is.False);
+
+            // Lighter frames are paced again.
+            sim.ExtraGpuTime = -4 * ms;
+            sim.Run(2 * second);
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
         }
 
         [Test]
-        public void TestPrimaryNotShownAtItsVblankCountsAsMiss()
+        public void TestFrameNotShownAtItsVblankCountsAsMiss()
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+            var pacer = new FramePacer(readyTimesReported: true);
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
@@ -773,19 +736,19 @@ namespace osu.Framework.Tests.Timing
             pacer.AfterSwap(paced, 7 * ms);
             pacer.FrameReady(paced, 8 * ms);
 
-            // Replaced by a newer frame, which was shown a refresh after the primary's vblank.
+            // Replaced by a newer frame, which was shown a refresh after the frame's vblank.
             pacer.Discarded(paced);
-            Assert.That(pacer.Statistics.PrimaryMissed, Is.Zero, "not known until a later vblank was shown");
+            Assert.That(pacer.Statistics.Missed, Is.Zero, "not known until a later vblank was shown");
 
             pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
-            Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.Missed, Is.EqualTo(1));
             Assert.That(pacer.Statistics.Repeats, Is.EqualTo(1));
         }
 
         [Test]
-        public void TestPrimaryShownARefreshEarlyLowersTheLead()
+        public void TestFrameShownARefreshEarlyLowersTheLead()
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+            var pacer = new FramePacer(readyTimesReported: true);
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
@@ -804,7 +767,7 @@ namespace osu.Framework.Tests.Timing
             pacer.Presented(paced + 1, 16_668_000, 5_556_000, true);
 
             Assert.That(pacer.Statistics.Early, Is.EqualTo(1));
-            Assert.That(pacer.Statistics.PrimaryMissed, Is.Zero);
+            Assert.That(pacer.Statistics.Missed, Is.Zero);
             Assert.That(pacer.Lead, Is.LessThan(lead));
         }
 
@@ -813,9 +776,9 @@ namespace osu.Framework.Tests.Timing
         [TestCase(5_556_000, 100_000, 0)]
         [TestCase(16_668_000, 600_000, 1)]
         [TestCase(16_668_000, 400_000, 0)]
-        public void TestPrimaryWhichDelaysItsVblankCountsAsMiss(long refresh, long late, int expected)
+        public void TestFrameWhichDelaysItsVblankCountsAsMiss(long refresh, long late, int expected)
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = (int)(1_000_000_000 / refresh) };
+            var pacer = new FramePacer(readyTimesReported: true);
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
@@ -831,7 +794,7 @@ namespace osu.Framework.Tests.Timing
             // With VRR, the display waited for the frame instead of showing the previous one again.
             pacer.Presented(paced, 2 * refresh + late, refresh, true);
 
-            Assert.That(pacer.Statistics.PrimaryMissed, Is.EqualTo(expected));
+            Assert.That(pacer.Statistics.Missed, Is.EqualTo(expected));
             Assert.That(pacer.Statistics.Stretched, Is.EqualTo(expected));
             Assert.That(pacer.Statistics.Repeats, Is.Zero);
         }
@@ -839,7 +802,7 @@ namespace osu.Framework.Tests.Timing
         [Test]
         public void TestOutcomeWaitsForTheReadyTime()
         {
-            var pacer = new FramePacer(readyTimesReported: true) { MaximumRate = 180 };
+            var pacer = new FramePacer(readyTimesReported: true);
 
             ulong first = pacer.BeforeSwap();
             pacer.AfterSwap(first, 1 * ms);
@@ -852,10 +815,10 @@ namespace osu.Framework.Tests.Timing
 
             // The presentation can be handled before the fence thread reported the frame.
             pacer.Presented(paced, 11_112_000, 5_556_000, true);
-            Assert.That(pacer.Statistics.PrimaryMade, Is.Zero);
+            Assert.That(pacer.Statistics.Made, Is.Zero);
 
             pacer.FrameReady(paced, 8 * ms);
-            Assert.That(pacer.Statistics.PrimaryMade, Is.EqualTo(1));
+            Assert.That(pacer.Statistics.Made, Is.EqualTo(1));
         }
 
         [Test]
@@ -872,13 +835,13 @@ namespace osu.Framework.Tests.Timing
         public void TestFramesWhoseCpuAndGpuTimeTogetherExceedARefresh(double hz, long cpuMicroseconds, long gpuMicroseconds)
         {
             // Each fits into a refresh, so the frames keep up, but they must start more than a refresh before they are ready.
-            var sim = new Simulation(hz, 1200_000, gpuMicroseconds * 1000, cpuMicroseconds * 1000, framesPerRefresh: 1);
+            var sim = new Simulation(hz, 1200_000, gpuMicroseconds * 1000, cpuMicroseconds * 1000);
             sim.Run(20 * second);
             var before = sim.Total;
             sim.Run(10 * second);
 
-            Assert.That(sim.Pacer.FramesPerRefresh, Is.EqualTo(1));
-            Assert.That(sim.Total.PrimaryMissed - before.PrimaryMissed, Is.LessThan(hz * 10 / 50), "missed primaries");
+            Assert.That(sim.Pacer.KeepsUp, Is.True);
+            Assert.That(sim.Total.Missed - before.Missed, Is.LessThan(hz * 10 / 50), "missed frames");
             Assert.That(sim.Total.Repeats - before.Repeats, Is.LessThan(hz * 10 / 50), "repeats");
             Assert.That(sim.LastAge, Is.LessThan((cpuMicroseconds + gpuMicroseconds) * 1000 + 3 * ms), "age of the shown frame");
         }
@@ -886,13 +849,13 @@ namespace osu.Framework.Tests.Timing
         [Test]
         public void TestLeadLearnsPastATooShortReportedDeadline([Values(60, 180)] double hz, [Values(1500_000, 2500_000)] long needed)
         {
-            var sim = new Simulation(hz, needed, 800_000, 500_000, framesPerRefresh: 1) { ReportDeadline = true, ReportedDeadline = 1000_000 };
+            var sim = new Simulation(hz, needed, 800_000, 500_000) { ReportDeadline = true, ReportedDeadline = 1000_000 };
             sim.Run(20 * second);
             Assert.That(sim.Pacer.Lead, Is.GreaterThan(needed - 250_000), "lead");
 
             var before = sim.Total;
             sim.Run(60 * second);
-            Assert.That(sim.Total.PrimaryMissed - before.PrimaryMissed, Is.LessThan(hz * 60 / 50), "missed primaries");
+            Assert.That(sim.Total.Missed - before.Missed, Is.LessThan(hz * 60 / 50), "missed frames");
 
             // Once the reported deadline is enough, the lead comes back down to it.
             sim.LatchLead = 1000_000;
@@ -932,7 +895,7 @@ namespace osu.Framework.Tests.Timing
         [Explicit]
         public void Trace()
         {
-            var sim = new Simulation(180, 1100_000, 2700_000, 500_000, framesPerRefresh: 8) { GpuJitter = 1000_000 };
+            var sim = new Simulation(180, 1100_000, 2700_000, 500_000) { GpuJitter = 1000_000 };
 
             for (int i = 0; i < 20; i++)
             {
@@ -940,8 +903,8 @@ namespace osu.Framework.Tests.Timing
                 int steps = sim.AgeSteps;
                 sim.Run(15 * second);
                 var t = sim.Total;
-                TestContext.Out.WriteLine($"{(i + 1) * 15,4}s slots {sim.Pacer.FramesPerRefresh} lead {sim.Pacer.Lead / 1000,5} draw {sim.Pacer.DrawTime / 1000,5} "
-                                          + $"missed {t.PrimaryMissed - before.PrimaryMissed,3} (raised {t.CountedMisses - before.CountedMisses,2}, late {t.LateFrames - before.LateFrames,2}) "
+                TestContext.Out.WriteLine($"{(i + 1) * 15,4}s {(sim.Pacer.KeepsUp ? "paced" : "not paced")} lead {sim.Pacer.Lead / 1000,5} draw {sim.Pacer.DrawTime / 1000,5} "
+                                          + $"missed {t.Missed - before.Missed,3} (raised {t.CountedMisses - before.CountedMisses,2}, late {t.LateFrames - before.LateFrames,2}) "
                                           + $"repeats {t.Repeats - before.Repeats} age steps {sim.AgeSteps - steps}");
             }
         }

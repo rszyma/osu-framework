@@ -89,10 +89,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             this.feedback = feedback;
             this.readyWatcher = readyWatcher;
 
-            pacer = new FramePacer(readyTimesReported: readyWatcher != null)
-            {
-                MaximumFramesPerRefresh = int.TryParse(Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_MAX_SLOTS"), out int slots) ? slots : 1,
-            };
+            pacer = new FramePacer(readyTimesReported: readyWatcher != null);
 
             onDeadline = (_, deadline) => pacer.DeadlineReported(deadline, Now());
 
@@ -136,12 +133,9 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// Sleeps until the next frame should start drawing.
         /// Returns whether the frame is paced. If not, the frame limiter must limit the frame rate.
         /// </summary>
-        /// <param name="maximumRate">The highest draw rate the frame limiter allows, in frames per second.</param>
         /// <param name="updateRunsInParallel">Whether update frames run on their own thread, so that one can finish during the sleep.</param>
-        public bool WaitForNextFrame(double maximumRate, bool updateRunsInParallel)
+        public bool WaitForNextFrame(bool updateRunsInParallel)
         {
-            pacer.MaximumRate = maximumRate;
-
             takeReports();
 
             long now = Now();
@@ -153,8 +147,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             long start = Enabled ? pacer.NextFrameStart(now) : now;
             var beforeSleep = frameLog != null ? ThreadTimes.Read() : null;
 
-            // Only for the frame which is shown. The backups before it are rarely shown, and an update frame for each costs much more CPU time.
-            if (updateWaker != null && updateRunsInParallel && pacer.NextIsPrimary)
+            if (updateWaker != null && updateRunsInParallel && pacer.NextIsPaced)
             {
                 long wake = start - updateWaker.Lead(now);
                 if (wake > now)
@@ -168,7 +161,7 @@ namespace osu.Framework.Platform.Linux.Wayland
                 sleepUntil(start);
 
             long started = Now();
-            frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
+            frameLog?.DrawStarted(started, pacer.NextIsPaced, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
 
             // An update frame which finishes right after the draw took its buffer, such as one with a key press, would be shown a whole refresh later.
             long waited = updateWait != null && updateRunsInParallel ? updateWait.Wait(started, pacer.UpdateWaitEnd(started)) - started : 0;
@@ -240,7 +233,7 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// </summary>
         public void UpdateFrameTaken(int buffer)
         {
-            if (pacer.NextIsPrimary && updateFrameStarts[buffer] > 0)
+            if (pacer.NextIsPaced && updateFrameStarts[buffer] > 0)
                 pacer.Statistics.RecordUpdateAge(Now() - updateFrameStarts[buffer]);
 
             frameLog?.UpdateFrameTaken(updateFrameStarts[buffer], updateFrameEnds[buffer], updateThreadTimes[buffer], updateGameTimes[buffer]);
@@ -312,14 +305,14 @@ namespace osu.Framework.Platform.Linux.Wayland
                 : string.Empty;
 
             string state = !pacer.Active ? "not pacing (no vblank timing)"
-                : pacer.FramesPerRefresh == 0 ? $"not pacing (a frame takes {ms(pacer.CpuCost)} ms on the CPU and {ms(pacer.GpuCost)} ms on the GPU, too much for a refresh of {ms(pacer.RefreshInterval)} ms)"
-                : $"{pacer.FramesPerRefresh} per refresh, lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} + {ms(pacer.DrawMargin)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
+                : !pacer.KeepsUp ? $"not pacing (a frame takes {ms(pacer.CpuCost)} ms on the CPU and {ms(pacer.GpuCost)} ms on the GPU, too much for a refresh of {ms(pacer.RefreshInterval)} ms)"
+                : $"lead {ms(pacer.Lead)} ms{(pacer.CompositorDeadline > 0 ? $" (compositor deadline {ms(pacer.CompositorDeadline)} ms)" : string.Empty)}, draw {ms(pacer.DrawTime)} + {ms(pacer.DrawMargin)} ms, frame cost CPU {ms(pacer.CpuCost)} GPU {ms(pacer.GpuCost)} ms, refresh {ms(pacer.RefreshInterval)} ms";
 
             string miss = stats.LastMiss is PacerMiss last
                 ? $" | last miss: {(last.Spare < 0 ? $"ready {ms(-last.Spare)} ms after" : $"ready {ms(last.Spare)} ms before")} its vblank, started {ms(last.StartedLate)} ms late, drew in {ms(last.DrawTime)} ms"
                 : string.Empty;
 
-            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, primary made {stats.PrimaryMade} missed {stats.PrimaryMissed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}, compositor slips {stats.Slips}, stretched {stats.Stretched}), shown early {stats.Early}, repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{updateAge}{miss}",
+            Logger.Log($"Frame pacing: {state} | shown {stats.Shown}, made {stats.Made} missed {stats.Missed} (raised lead {stats.CountedMisses}, late {stats.LateFrames}, compositor slips {stats.Slips}, stretched {stats.Stretched}), shown early {stats.Early}, repeats {stats.Repeats}, discarded {stats.Discarded}, unpaced {stats.Unpaced} | {age}{updateAge}{miss}",
                 LoggingTarget.Performance);
         }
 

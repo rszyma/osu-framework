@@ -101,7 +101,7 @@ namespace osu.Framework.Tests.Platform
                 log.GpuFinished(1, start + 160);
                 log.Presented(1, start + 170, refresh, true);
 
-                draw(log, 2, start + 200, null, updateKnown: false);
+                draw(log, 2, start + 200, false, updateKnown: false);
                 log.GpuFinished(2, start + 260);
                 log.Presented(2, start + 270, refresh, true);
 
@@ -119,9 +119,9 @@ namespace osu.Framework.Tests.Platform
 
             Assert.That(line["frames"]!.Select(f => f.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
             {
-                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},\"shown\":{start + 70},\"primary\":true}}",
-                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},{no_times},\"shown\":{start + 170},\"primary\":false}}",
-                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},{no_times},\"shown\":{start + 270},\"primary\":null}}",
+                $"{{\"update\":{start + 10},\"update_end\":{start + 20},\"draw\":{start + 30},\"swap\":{start + 50},\"gpu\":{start + 60},{no_times},\"shown\":{start + 70},\"paced\":true}}",
+                $"{{\"update\":{start + 110},\"update_end\":{start + 120},\"draw\":{start + 130},\"swap\":{start + 150},\"gpu\":{start + 160},{no_times},\"shown\":{start + 170},\"paced\":false}}",
+                $"{{\"update\":null,\"update_end\":null,\"draw\":{start + 230},\"swap\":{start + 250},\"gpu\":{start + 260},{no_times},\"shown\":{start + 270},\"paced\":false}}",
             }));
 
             Assert.That(line["presses"]!.Select(p => p.ToString(Newtonsoft.Json.Formatting.None)), Is.EqualTo(new[]
@@ -317,12 +317,12 @@ namespace osu.Framework.Tests.Platform
                 draw(log, 0, start, true, plan: new FramePlan(start + 25, start + 55, start + 90));
                 log.GpuFinished(0, start + 60);
                 draw(log, 1, start + 100, false);
-                draw(log, 2, start + 200, null);
+                draw(log, 2, start + 200, false);
                 draw(log, 3, start + 300, true);
 
                 log.Presented(3, start + 370, refresh, true);
                 log.Discarded(0);
-                // A backup, and a frame which was not paced.
+                // Not paced.
                 log.Discarded(1);
                 log.Discarded(2);
                 closeLine(log, start + second, 2);
@@ -577,9 +577,9 @@ namespace osu.Framework.Tests.Platform
             return WaylandFrameLog.Create()!;
         }
 
-        private static void draw(WaylandFrameLog log, ulong frame, long time, bool? primary, bool updateKnown = true, FramePlan plan = default)
+        private static void draw(WaylandFrameLog log, ulong frame, long time, bool paced, bool updateKnown = true, FramePlan plan = default)
         {
-            log.DrawStarted(time + 30, primary, plan);
+            log.DrawStarted(time + 30, paced, plan);
             log.UpdateFrameTaken(updateKnown ? time + 10 : 0, updateKnown ? time + 20 : 0);
             log.SwapCalled(frame, time + 50);
         }
