@@ -43,6 +43,17 @@ namespace osu.Framework.Tests.Timing
             public long WakeJitter;
 
             /// <summary>
+            /// Returns how long after the planned start of the next frame an update frame finishes which is running then, or 0 when none is.
+            /// </summary>
+            public Func<long>? RunningUpdate;
+
+            /// <summary>
+            /// How many of the <see cref="RunningUpdate"/>s finished before the draw started, after its wait for them.
+            /// </summary>
+            public int UpdatesTaken, UpdatesNotTaken;
+            public long LongestUpdateWait;
+
+            /// <summary>
             /// Added to the CPU time of every frame, for example to simulate loading.
             /// </summary>
             public long ExtraDrawTime;
@@ -124,8 +135,25 @@ namespace osu.Framework.Tests.Timing
                     long start = Pacer.NextFrameStart(now);
                     if (start > now && WakeJitter > 0)
                         start += (long)(random.NextDouble() * WakeJitter);
+                    long updateEnd = Pacer.NextPlan.Start + (RunningUpdate?.Invoke() ?? 0);
                     now = Math.Max(now, start);
-                    Pacer.BeginFrame(now);
+
+                    long updateWait = 0;
+
+                    if (RunningUpdate != null && updateEnd > now)
+                    {
+                        updateWait = Math.Min(updateEnd, Pacer.UpdateWaitEnd(now)) - now;
+                        now += updateWait;
+
+                        LongestUpdateWait = Math.Max(LongestUpdateWait, updateWait);
+
+                        if (updateEnd > now)
+                            UpdatesNotTaken++;
+                        else
+                            UpdatesTaken++;
+                    }
+
+                    Pacer.BeginFrame(now, updateWait);
                     long frameStart = now;
 
                     // Occasional slow frames, which are the frame's own fault.
@@ -274,6 +302,72 @@ namespace osu.Framework.Tests.Timing
             // The simulation makes 1 in 1000 frames 2 ms slower, which are late anyway. Measured from the actual start, 41% were late.
             long frames = (long)(hz * 5 * 60);
             Assert.That(sim.Total.LateFrames - before.LateFrames, Is.LessThanOrEqualTo(frames / 400), "late frames");
+        }
+
+        // With fewer frames per second, the draw time comes down more from frame to frame, which leaves less time to wait.
+        [TestCase(180, 1, 0.7)]
+        [TestCase(180, 10, 0.7)]
+        [TestCase(60, 1, 0.4)]
+        [TestCase(60, 10, 0.4)]
+        public void TestPrimaryWaitsForARunningUpdateFrame(double hz, int framesPerPress, double expectedShare)
+        {
+            // Update frames which handle a press take 0.33 ms, and start 0.2 to 0.3 ms before the draw.
+            var random = new Random(2);
+            var sim = runWithUpdates(hz, () => random.Next(framesPerPress) == 0 ? 330_000 - random.NextInt64(200_000, 300_000) : 0);
+
+            // Without the wait, none of them.
+            Assert.That(sim.UpdatesTaken / (double)(sim.UpdatesTaken + sim.UpdatesNotTaken), Is.GreaterThan(expectedShare), "updates taken");
+        }
+
+        [TestCase(60)]
+        [TestCase(180)]
+        public void TestWaitForAnUpdateFrameWithAHitchIsShort(double hz)
+        {
+            var random = new Random(2);
+            var sim = runWithUpdates(hz, () => random.Next(10) == 0 ? 5 * ms : 0);
+
+            Assert.That(sim.UpdatesTaken, Is.Zero);
+            Assert.That(sim.LongestUpdateWait, Is.InRange(1, 300_000), "wait");
+        }
+
+        /// <summary>
+        /// Runs a simulation with update frames which are running when the draw should start,
+        /// and checks that the waits for them do not make the pacer start frames earlier than without any.
+        /// </summary>
+        private static Simulation runWithUpdates(double hz, Func<long> runningUpdate)
+        {
+            var (free, freeDrawTime, freeLead) = run(null);
+            var (waiting, waitingDrawTime, waitingLead) = run(runningUpdate);
+
+            TestContext.WriteLine($"updates taken {waiting.UpdatesTaken}, not taken {waiting.UpdatesNotTaken}, late frames {free.Total.LateFrames} -> {waiting.Total.LateFrames}, "
+                                  + $"repeats {free.Total.Repeats} -> {waiting.Total.Repeats}, draw time and margin {freeDrawTime / 1e6:0.000} -> {waitingDrawTime / 1e6:0.000} ms, "
+                                  + $"lead {freeLead / 1e6:0.000} -> {waitingLead / 1e6:0.000} ms");
+
+            Assert.That(waitingDrawTime, Is.LessThanOrEqualTo(freeDrawTime + 20_000), "draw time and margin");
+            Assert.That(waitingLead, Is.LessThanOrEqualTo(freeLead + 20_000), "lead");
+
+            return waiting;
+
+            (Simulation sim, long drawTime, long lead) run(Func<long>? update)
+            {
+                var sim = new Simulation(hz, 1400_000, 100_000, 100_000, framesPerRefresh: 1)
+                {
+                    GpuTail = 30_000, WakeJitter = 60_000, ReportDeadline = true, RunningUpdate = update,
+                };
+
+                const int seconds = 10 * 60;
+                long drawTime = 0, lead = 0;
+
+                // Averages, as both go up and down all the time.
+                for (int i = 0; i < seconds; i++)
+                {
+                    sim.Run(second);
+                    drawTime += sim.Pacer.DrawTime + sim.Pacer.DrawMargin;
+                    lead += sim.Pacer.Lead;
+                }
+
+                return (sim, drawTime / seconds, lead / seconds);
+            }
         }
 
         [TestCase(45)]

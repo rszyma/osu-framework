@@ -51,6 +51,11 @@ namespace osu.Framework.Platform.Linux.Wayland
         private readonly UpdateFrameWaker? updateWaker;
 
         /// <summary>
+        /// Null when frames are not paced, or when the sleep it needs is not available.
+        /// </summary>
+        private readonly UpdateFrameWait? updateWait;
+
+        /// <summary>
         /// When the update frame in each buffer of the triple buffer started, or 0 when it is unknown.
         /// </summary>
         private readonly long[] updateFrameStarts = new long[TripleBuffer<DrawNode>.BUFFER_COUNT];
@@ -76,6 +81,9 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             if (enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
                 updateWaker = new UpdateFrameWaker();
+
+            if (enabled && WakeableNativeSleep.Create() is WakeableNativeSleep sleep)
+                updateWait = new UpdateFrameWait(sleep, Now);
 
             this.feedback = feedback;
             this.readyWatcher = readyWatcher;
@@ -159,8 +167,11 @@ namespace osu.Framework.Platform.Linux.Wayland
                 sleepUntil(start);
 
             long started = Now();
-            pacer.BeginFrame(started);
             frameLog?.DrawStarted(started, pacer.NextIsPaced ? pacer.NextIsPrimary : null, pacer.NextPlan, beforeSleep, ThreadTimes.Read());
+
+            // An update frame which finishes right after the draw took its buffer, such as one with a key press, would be shown a whole refresh later.
+            long waited = updateWait != null && updateRunsInParallel ? updateWait.Wait(started, pacer.UpdateWaitEnd(started)) - started : 0;
+            pacer.BeginFrame(started + waited, waited);
             return pacer.NextIsPaced;
         }
 
@@ -193,6 +204,16 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             feedback.DispatchPending();
         }
+
+        /// <summary>
+        /// Call on the update thread when an update frame starts.
+        /// </summary>
+        public void UpdateFrameStarted() => updateWait?.FrameStarted();
+
+        /// <summary>
+        /// Call on the update thread when the draw thread can take the update frame.
+        /// </summary>
+        public void UpdateFrameAvailable() => updateWait?.FrameFinished();
 
         /// <summary>
         /// Call on the update thread when an update frame is finished, before the draw thread can take it.
@@ -314,6 +335,7 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             feedback.Dispose();
             readyWatcher?.Dispose();
+            updateWait?.Dispose();
         }
     }
 }

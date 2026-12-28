@@ -13,7 +13,7 @@ namespace osu.Framework.Timing
     /// <remarks>
     /// The update thread runs on its own limiter, so without this the update frame which a draw takes is anywhere up to one update interval old.
     ///
-    /// The draw does not wait for the woken update frame: when that one takes longer than usual, the draw takes the one before it,
+    /// The draw only waits shortly for an update frame which takes longer than usual (see <see cref="UpdateFrameWait"/>), and then takes the one before it,
     /// as it does without a wake. The lead therefore only covers 9 of 10 recent update frames, as a longer one makes all the others older.
     ///
     /// <see cref="Lead"/> and <see cref="Requested"/> are for the draw thread, <see cref="FrameFinished"/> is for the update thread.

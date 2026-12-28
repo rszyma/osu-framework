@@ -481,6 +481,7 @@ namespace osu.Framework.Platform
             var pacing = framePacing;
             long frameStarted = pacing != null ? WaylandFramePacing.Now() : 0;
             frameLog?.UpdateFrameStarted(frameStarted);
+            pacing?.UpdateFrameStarted();
 
             if (Window == null)
             {
@@ -503,6 +504,8 @@ namespace osu.Framework.Platform
                 buffer.Object = Root.GenerateDrawNodeSubtree(frameCount, buffer.Index, false);
                 pacing?.UpdateFrameFinished(buffer.Index, frameStarted);
             }
+
+            pacing?.UpdateFrameAvailable();
 
             if (wakeDrawThreadForUpdateFrames)
                 DrawThread?.Clock.Wake();

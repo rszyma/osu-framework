@@ -67,6 +67,11 @@ namespace osu.Framework.Timing
     /// But when more of these primaries missed than made it during the last second, the reported deadline is too short.
     /// The lead then learns from such misses too, until it came back down to the deadline without them.
     ///
+    /// A primary can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
+    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones.
+    /// It is not part of the draw time, and no miss which it can have caused changes the lead or the margin,
+    /// as otherwise all frames would start earlier for the few which wait.
+    ///
     /// When the GPU finish times are not known, frames count as finished when their swap returned, and the lead covers the GPU time too.
     /// All times are in nanoseconds of one monotonic clock, the one the presentation feedback uses.
     /// </remarks>
@@ -125,6 +130,11 @@ namespace osu.Framework.Timing
         private const long draw_time_decay = 2_000_000_000;
 
         /// <summary>
+        /// The longest wait for a running update frame. Covers the rest of a usual one, but not of a hitch.
+        /// </summary>
+        private const long max_update_wait = 300_000;
+
+        /// <summary>
         /// Frames which are ready later than planned by more than this are late; their misses do not raise the lead.
         /// </summary>
         private const long late_tolerance = lead_step;
@@ -171,6 +181,16 @@ namespace osu.Framework.Timing
         /// One frame per slot keeps up when both fit into a slot.
         /// </summary>
         private readonly Queue<(long At, long Time)> cpuTimes = new Queue<(long, long)>(), gpuTimes = new Queue<(long, long)>();
+
+        /// <summary>
+        /// How long recent paced frames took from their actual start until the GPU finished them.
+        /// </summary>
+        private readonly Queue<(long At, long Time)> pacedDrawTimes = new Queue<(long, long)>();
+
+        /// <summary>
+        /// The <see cref="pacedDrawTimes"/> which 3 of 4 frames do not exceed, or 0 when there are none.
+        /// </summary>
+        private long usualDrawTime;
 
         private readonly Dictionary<ulong, PacedFrame> inFlight = new Dictionary<ulong, PacedFrame>();
 
@@ -428,9 +448,22 @@ namespace osu.Framework.Timing
         public FramePlan NextPlan => planned == null ? default : new FramePlan(planned.PlannedStart, planned.Target, planned.Vblank);
 
         /// <summary>
-        /// The frame started drawing at <paramref name="now"/>.
+        /// Until when the frame planned by <see cref="NextFrameStart"/> can wait for a running update frame, when it is about to start
+        /// at <paramref name="now"/>. This is <paramref name="now"/> when it must not wait.
         /// </summary>
-        public void BeginFrame(long now) => frameStart = now;
+        public long UpdateWaitEnd(long now) =>
+            planned?.Primary == true && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
+
+        /// <summary>
+        /// The frame started drawing at <paramref name="now"/>, after it waited <paramref name="updateWait"/> for an update frame.
+        /// </summary>
+        public void BeginFrame(long now, long updateWait = 0)
+        {
+            frameStart = now;
+
+            if (planned != null)
+                planned.UpdateWait = updateWait;
+        }
 
         /// <summary>
         /// The frame is about to be swapped. Returns its number for the presentation feedback.
@@ -480,6 +513,8 @@ namespace osu.Framework.Timing
             if (paced.Start >= 0)
             {
                 recordDrawTime(readyTime - paced.DrawStart, readyTime, paced.Target >= 0);
+                if (paced.Target >= 0)
+                    record(pacedDrawTimes, readyTime, readyTime - paced.Start);
                 record(gpuTimes, readyTime, Math.Max(0, readyTime - Math.Max(paced.Swapped, lastReady)));
             }
 
@@ -703,6 +738,10 @@ namespace osu.Framework.Timing
             if (paced.Stretched)
                 Statistics.Stretched++;
 
+            // The wait can be why it missed.
+            if (paced.UpdateWait > 0)
+                return;
+
             if (deadline > 0 && spare > deadline && (paced.Stretched || paced.CompositorBehind || !isDeadlineTooShort(paced)))
             {
                 // Ready before the compositor's deadline: on time.
@@ -762,8 +801,14 @@ namespace osu.Framework.Timing
             if (paced.Settling || paced.DrawMarginShare < drawMarginShare)
                 return;
 
+            long late = paced.Ready - paced.UpdateWait - paced.Target;
+
+            // Only late because it waited for an update frame.
+            if (paced.UpdateWait > 0 && late <= late_tolerance)
+                return;
+
             // A hitch, not the usual variation. Without the margin, or a longer margin would let longer hitches raise it further.
-            if (paced.Ready - paced.Target + paced.DrawMargin > DrawTime / 2)
+            if (late + paced.DrawMargin > DrawTime / 2)
                 return;
 
             drawMarginShare = shareOfDrawTime(Math.Min(DrawMargin + lead_step, maximumDrawMargin));
@@ -900,6 +945,9 @@ namespace osu.Framework.Timing
 
             trim(cpuTimes, now);
             trim(gpuTimes, now);
+            trim(pacedDrawTimes, now);
+
+            usualDrawTime = quantile(pacedDrawTimes, 0.75, now - load_window);
 
             if (cpuTimes.Count == 0 && gpuTimes.Count == 0)
             {
@@ -1024,9 +1072,15 @@ namespace osu.Framework.Timing
             public long Start = -1;
 
             /// <summary>
-            /// Where its draw time counts from: the planned start, or the actual one when that was earlier or the frame was not paced.
+            /// How long it waited for an update frame before <see cref="Start"/>.
             /// </summary>
-            public long DrawStart => PlannedStart >= 0 ? Math.Min(PlannedStart, Start) : Start;
+            public long UpdateWait;
+
+            /// <summary>
+            /// Where its draw time counts from: the planned start, or the actual one when that was earlier or the frame was not paced.
+            /// Later by <see cref="UpdateWait"/>, which is not part of the draw time.
+            /// </summary>
+            public long DrawStart => PlannedStart >= 0 ? Math.Min(PlannedStart + UpdateWait, Start) : Start;
 
             public long Swapped;
             public long Ready = -1;
