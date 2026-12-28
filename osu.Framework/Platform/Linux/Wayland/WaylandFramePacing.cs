@@ -33,6 +33,11 @@ namespace osu.Framework.Platform.Linux.Wayland
 
         private readonly WaylandPresentationFeedback feedback;
         private readonly EglFrameReadyWatcher? readyWatcher;
+        /// <summary>
+        /// Whether frames are paced. If not, their steps are only written to the frame log.
+        /// </summary>
+        public bool Enabled { get; }
+
         private readonly FramePacer pacer;
         private readonly WaylandFrameLog? frameLog;
 
@@ -63,12 +68,13 @@ namespace osu.Framework.Platform.Linux.Wayland
         private ulong swappingFrame;
         private long lastLog = -1;
 
-        private WaylandFramePacing(WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+        private WaylandFramePacing(bool enabled, WaylandPresentationFeedback feedback, EglFrameReadyWatcher? readyWatcher, Action wakeUpdateThread, WaylandFrameLog? frameLog)
         {
+            Enabled = enabled;
             this.wakeUpdateThread = wakeUpdateThread;
             this.frameLog = frameLog;
 
-            if (Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
+            if (enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_WAKE_UPDATE") == "1")
                 updateWaker = new UpdateFrameWaker();
 
             this.feedback = feedback;
@@ -95,14 +101,15 @@ namespace osu.Framework.Platform.Linux.Wayland
         /// <summary>
         /// Call on the draw thread, with the GL context current.
         /// </summary>
+        /// <param name="enabled">Whether to pace frames, and not only write their steps to the frame log.</param>
         /// <param name="display">The Wayland display.</param>
         /// <param name="surface">The Wayland surface of the window.</param>
         /// <param name="wakeUpdateThread">Ends the sleep of the update thread, so that it starts an update frame at once.</param>
         /// <param name="frameLog">Receives the steps of each frame, if any.</param>
-        public static WaylandFramePacing? Create(IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
+        public static WaylandFramePacing? Create(bool enabled, IntPtr display, IntPtr surface, Action wakeUpdateThread, WaylandFrameLog? frameLog)
         {
             // Experimental, needs a compositor with xx_presentation_deadline_v1 (a niri fork for now).
-            bool requestDeadlines = Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
+            bool requestDeadlines = enabled && Environment.GetEnvironmentVariable("OSU_FRAMEWORK_FRAME_PACING_DEADLINE") == "1";
 
             var feedback = WaylandPresentationFeedback.Create(display, surface, requestDeadlines);
             if (feedback == null)
@@ -110,10 +117,10 @@ namespace osu.Framework.Platform.Linux.Wayland
 
             var readyWatcher = EglFrameReadyWatcher.Create(Now);
 
-            if (readyWatcher == null)
+            if (enabled && readyWatcher == null)
                 Logger.Log("Frame pacing cannot tell when the GPU finished each frame (no EGL fences), so its lead covers the GPU time too.");
 
-            return new WaylandFramePacing(feedback, readyWatcher, wakeUpdateThread, frameLog);
+            return new WaylandFramePacing(enabled, feedback, readyWatcher, wakeUpdateThread, frameLog);
         }
 
         /// <summary>
@@ -129,10 +136,12 @@ namespace osu.Framework.Platform.Linux.Wayland
             takeReports();
 
             long now = Now();
-            logStatistics(now);
+            if (Enabled)
+                logStatistics(now);
             frameLog?.CloseLineIfDue(now);
 
-            long start = pacer.NextFrameStart(now);
+            // Without a plan, the pacer treats the frame as not paced.
+            long start = Enabled ? pacer.NextFrameStart(now) : now;
             var beforeSleep = frameLog != null ? ThreadTimes.Read() : null;
 
             // Only for the frame which is shown. The backups before it are rarely shown, and an update frame for each costs much more CPU time.

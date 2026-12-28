@@ -565,14 +565,14 @@ namespace osu.Framework.Platform
         /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
         /// and the other limiters would only slow down the update thread.
         /// </summary>
-        private FrameSync effectiveFrameSync => framePacing != null ? FrameSync.Unlimited : frameSyncMode.Value;
+        private FrameSync effectiveFrameSync => framePacing?.Enabled == true ? FrameSync.Unlimited : frameSyncMode.Value;
 
         /// <summary>
-        /// Returns the frame pacing for this frame, or <c>null</c> when frames are not paced.
+        /// Returns the frame pacing for this frame, or <c>null</c> when frames are neither paced nor written to the frame log.
         /// </summary>
         private WaylandFramePacing getFramePacing()
         {
-            if (!frame_pacing_enabled || !IsActive.Value)
+            if ((!frame_pacing_enabled && frameLog == null) || !IsActive.Value)
                 return null;
 
             if (!framePacingCreated)
@@ -580,7 +580,10 @@ namespace osu.Framework.Platform
                 framePacingCreated = true;
 
                 if (OperatingSystem.IsLinux() && Window is SDL3Window { IsWayland: true } sdlWindow && Window.GraphicsSurface.Type == GraphicsSurfaceType.OpenGL)
-                    framePacing = WaylandFramePacing.Create(sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
+                    framePacing = WaylandFramePacing.Create(frame_pacing_enabled, sdlWindow.DisplayHandle, sdlWindow.WindowHandle, () => UpdateThread.Clock.Wake(), frameLog);
+
+                if (!frame_pacing_enabled)
+                    return framePacing;
 
                 Logger.Log(framePacing != null
                     ? "Pacing draw frames to the display with Wayland presentation feedback."
@@ -597,7 +600,7 @@ namespace osu.Framework.Platform
             }
 
             // Vertical sync from the settings stays on until the update thread applied the change above.
-            return Renderer.VerticalSync ? null : framePacing;
+            return frame_pacing_enabled && Renderer.VerticalSync ? null : framePacing;
         }
 
         protected virtual void DrawFrame()
