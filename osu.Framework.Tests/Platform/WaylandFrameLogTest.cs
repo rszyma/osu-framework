@@ -156,6 +156,25 @@ namespace osu.Framework.Tests.Platform
         }
 
         [Test]
+        public void TestCollections()
+        {
+            using (var log = create(path))
+            {
+                log.CloseLineIfDue(start);
+                GC.Collect(2, GCCollectionMode.Forced, true);
+                closeLine(log, start + 2 * second, 2);
+            }
+
+            var line = readLines()[1];
+            var full = line["collections"]!.Single(c => (int)c["generation"]! == 2 && !(bool)c["background"]!);
+
+            Assert.That((long)full["pause"]!, Is.GreaterThan(0));
+            Assert.That(full["before"]!.Count(), Is.EqualTo(5));
+            Assert.That(full["after"]!.Count(), Is.EqualTo(5));
+            Assert.That((long)line["allocated"]!, Is.GreaterThan(0));
+        }
+
+        [Test]
         public void TestGameTime()
         {
             using (var log = create(path))

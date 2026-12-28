@@ -57,6 +57,10 @@ namespace osu.Framework.Platform.Linux.Wayland
     /// the same time as in <c>presses</c> when that frame also handled a press. <c>called</c>: the game played it,
     /// which for a hit sound is when it judged the hit. <c>started</c>: the audio thread started it,
     /// so that the next write to the sound card has it.</item>
+    /// <item><c>allocated</c>: how many bytes all threads allocated since the start of the process.</item>
+    /// <item><c>collections</c>: the garbage collections which finished since the line before. When there were several of one kind (gen0 and gen1, blocking gen2,
+    /// background gen2), only the last one of it. <c>index</c>: its number since the start of the process. <c>pause</c>: how long it paused all threads.
+    /// <c>before</c>, <c>after</c>: the bytes in gen0, gen1, gen2, the large and the pinned object heap.</item>
     /// </list>
     ///
     /// The draw and update threads only fill preallocated buffers. Another thread formats and writes them.
@@ -408,6 +412,10 @@ namespace osu.Framework.Platform.Linux.Wayland
 
         #region Writing thread
 
+        private static readonly GCKind[] collection_kinds = { GCKind.Ephemeral, GCKind.FullBlocking, GCKind.Background };
+
+        private long lastCollection = GC.GetGCMemoryInfo(GCKind.Any).Index;
+
         private void run()
         {
             try
@@ -476,7 +484,7 @@ namespace osu.Framework.Platform.Linux.Wayland
             json.WriteEndObject();
         }
 
-        private static void writeLine(Utf8JsonWriter json, Line line)
+        private void writeLine(Utf8JsonWriter json, Line line)
         {
             json.WriteStartObject();
             json.WriteNumber("time", line.Time);
@@ -561,7 +569,53 @@ namespace osu.Framework.Platform.Linux.Wayland
             }
 
             json.WriteEndArray();
+            writeCollections(json);
             json.WriteEndObject();
+        }
+
+        private void writeCollections(Utf8JsonWriter json)
+        {
+            json.WriteNumber("allocated", GC.GetTotalAllocatedBytes());
+            json.WriteStartArray("collections");
+
+            long newest = lastCollection;
+
+            foreach (var kind in collection_kinds)
+            {
+                var info = GC.GetGCMemoryInfo(kind);
+
+                if (info.Index <= lastCollection)
+                    continue;
+
+                newest = Math.Max(newest, info.Index);
+
+                long pause = 0;
+                foreach (var duration in info.PauseDurations)
+                    pause += duration.Ticks * TimeSpan.NanosecondsPerTick;
+
+                json.WriteStartObject();
+                json.WriteNumber("index", info.Index);
+                json.WriteNumber("generation", info.Generation);
+                json.WriteBoolean("background", info.Concurrent);
+                json.WriteBoolean("compacted", info.Compacted);
+                json.WriteNumber("pause", pause);
+                json.WriteNumber("promoted", info.PromotedBytes);
+
+                json.WriteStartArray("before");
+                foreach (var generation in info.GenerationInfo)
+                    json.WriteNumberValue(generation.SizeBeforeBytes);
+                json.WriteEndArray();
+
+                json.WriteStartArray("after");
+                foreach (var generation in info.GenerationInfo)
+                    json.WriteNumberValue(generation.SizeAfterBytes);
+                json.WriteEndArray();
+
+                json.WriteEndObject();
+            }
+
+            lastCollection = newest;
+            json.WriteEndArray();
         }
 
         private static void writeSteps(Utf8JsonWriter json, in Frame frame)
