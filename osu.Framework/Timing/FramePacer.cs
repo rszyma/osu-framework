@@ -159,6 +159,12 @@ namespace osu.Framework.Timing
         private const long deadline_distrust_time = 100_000_000;
 
         private const int max_frames_in_flight = 64;
+
+        /// <summary>
+        /// How many frames in a row the compositor has to tear for until frames are not paced.
+        /// It can also tear only for late frames (adaptive vertical sync), and the vblank timing stays valid then.
+        /// </summary>
+        private const int min_torn_frames = 4;
         private const long load_window = 1_000_000_000;
 
         /// <summary>
@@ -219,6 +225,7 @@ namespace osu.Framework.Timing
 
         private long lastVblank = -1;
         private long refreshInterval;
+        private int tornInRow;
 
         private long lead = initial_lead;
         private long leadUpdated = -1;
@@ -282,6 +289,12 @@ namespace osu.Framework.Timing
         /// Whether the vblank timing is known, so that frames can be paced.
         /// </summary>
         public bool Active => lastVblank >= 0 && refreshInterval > 0;
+
+        /// <summary>
+        /// Whether the compositor shows each frame at once, so that frames are not paced.
+        /// Not when it only tears for frames which are late for their vblank.
+        /// </summary>
+        public bool IsTearing { get; private set; }
 
         public long RefreshInterval => refreshInterval;
 
@@ -491,6 +504,16 @@ namespace osu.Framework.Timing
         /// <param name="vsync">Whether the frame was shown in step with the vblank (not torn).</param>
         public void Presented(ulong frame, long presentationTime, long refresh, bool vsync)
         {
+            tornInRow = vsync ? 0 : tornInRow + 1;
+
+            if (!vsync && Active && tornInRow < min_torn_frames)
+            {
+                onLateTear(frame, presentationTime);
+                return;
+            }
+
+            IsTearing = !vsync;
+
             if (!vsync || refresh <= 0)
             {
                 // Tearing or a variable refresh rate: there is no vblank to pace to.
@@ -570,6 +593,29 @@ namespace osu.Framework.Timing
 
             if (shown != null && inFlight.ContainsKey(frame))
                 tryFinish(frame, shown);
+        }
+
+        /// <summary>
+        /// The compositor tore to show <paramref name="frame"/>, as it was late for its vblank.
+        /// Without tearing it would have been shown a refresh later, which is a miss as well.
+        /// </summary>
+        private void onLateTear(ulong frame, long presentationTime)
+        {
+            Statistics.Shown++;
+            lastShownAt = Math.Max(lastShownAt, presentationTime);
+
+            if (!inFlight.TryGetValue(frame, out var paced))
+                return;
+
+            paced.PresentedAt = presentationTime;
+
+            if (paced.Target >= 0 && paced.Outcome == FrameOutcome.Unknown)
+            {
+                paced.Outcome = paced.Vblank <= presentationTime + refreshInterval / 2 ? FrameOutcome.Missed : FrameOutcome.NoInformation;
+                paced.NothingShown = true;
+            }
+
+            tryFinish(frame, paced);
         }
 
         /// <summary>

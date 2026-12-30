@@ -883,12 +883,51 @@ namespace osu.Framework.Tests.Timing
             pacer.NextFrameStart(6 * ms);
             Assert.That(pacer.NextIsPaced, Is.True);
 
-            frame = pacer.BeforeSwap();
-            pacer.AfterSwap(frame, 7 * ms);
-            pacer.Presented(frame, 8 * ms, 0, false);
+            for (int i = 0; i < 4; i++)
+            {
+                Assert.That(pacer.IsTearing, Is.False);
+                frame = pacer.BeforeSwap();
+                pacer.AfterSwap(frame, (7 + i) * ms);
+                pacer.Presented(frame, (8 + i) * ms, 0, false);
+            }
+
+            Assert.That(pacer.IsTearing, Is.True);
             Assert.That(pacer.Active, Is.False);
-            Assert.That(pacer.NextFrameStart(9 * ms), Is.EqualTo(9 * ms));
+            Assert.That(pacer.NextFrameStart(12 * ms), Is.EqualTo(12 * ms));
             Assert.That(pacer.NextIsPaced, Is.False);
+
+            frame = pacer.BeforeSwap();
+            pacer.AfterSwap(frame, 13 * ms);
+            pacer.Presented(frame, 16 * ms, 5_556_000, true);
+            Assert.That(pacer.IsTearing, Is.False);
+            Assert.That(pacer.Active, Is.True);
+        }
+
+        [Test]
+        public void TestKeepsPacingWhenOnlyLateFramesTear()
+        {
+            const long refresh = 10 * ms;
+            var pacer = new FramePacer();
+            ulong frame = pacer.BeforeSwap();
+            pacer.AfterSwap(frame, 1 * ms);
+            pacer.Presented(frame, refresh, refresh, true);
+
+            for (int i = 2; i < 20; i++)
+            {
+                bool late = i % 3 != 0;
+                long start = pacer.NextFrameStart((i - 1) * refresh + 1 * ms);
+                Assert.That(pacer.NextIsPaced, Is.True);
+                Assert.That(pacer.NextPlan.Vblank, Is.EqualTo(i * refresh));
+
+                pacer.BeginFrame(start);
+                frame = pacer.BeforeSwap();
+                pacer.AfterSwap(frame, late ? i * refresh + 1 * ms : start + 1 * ms);
+                pacer.Presented(frame, late ? i * refresh + 2 * ms : i * refresh, late ? 0 : refresh, !late);
+
+                if (late)
+                    Assert.That(pacer.Statistics.Missed, Is.GreaterThan(0));
+                Assert.That(pacer.IsTearing, Is.False);
+            }
         }
 
         [Test]

@@ -563,19 +563,35 @@ namespace osu.Framework.Platform
         private bool framePacingCreated;
         private bool? throttlingBeforePacing;
 
+        /// <summary>
+        /// Whether frame pacing pauses because the compositor tears. Set on the draw thread.
+        /// </summary>
+        private volatile bool framePacingTears;
+
         private readonly BindableBool framePacingActive = new BindableBool();
 
         /// <summary>
         /// Whether frame pacing sets the frame rate, so that <see cref="FrameworkSetting.FrameSync"/> has no effect.
-        /// Changes on the update thread, at most once, soon after the window gets the focus for the first time.
+        /// Changes on the update thread, soon after the window gets the focus for the first time, and when the compositor starts or stops tearing.
         /// </summary>
         public IBindable<bool> FramePacingActive => framePacingActive;
 
         /// <summary>
         /// The frame limiter in use. Frame pacing replaces the one in the settings: vertical sync would turn the pacing off,
-        /// and the other limiters would only slow down the update thread.
+        /// and the other limiters would only slow down the update thread. While the compositor tears, nothing is paced, so these limit the frame rate.
         /// </summary>
-        private FrameSync effectiveFrameSync => framePacing?.Enabled == true ? FrameSync.Unlimited : frameSyncMode.Value;
+        private FrameSync effectiveFrameSync
+        {
+            get
+            {
+                var setting = frameSyncMode.Value;
+
+                if (framePacing?.Enabled != true)
+                    return setting;
+
+                return framePacingTears && setting != FrameSync.VSync && setting != FrameSync.VSyncVRR ? setting : FrameSync.Unlimited;
+            }
+        }
 
         /// <summary>
         /// Returns the frame pacing for this frame, or <c>null</c> when frames are neither paced nor written to the frame log.
@@ -600,17 +616,17 @@ namespace osu.Framework.Platform
                     : "Frame pacing needs Wayland, OpenGL and the presentation-time protocol, so frames are not paced.");
 
                 if (framePacing != null)
-                {
-                    UpdateThread.Scheduler.Add(() =>
-                    {
-                        updateFrameSyncMode();
-                        framePacingActive.Value = true;
-                    });
-                }
+                    UpdateThread.Scheduler.Add(updateFramePacingActive);
             }
 
             // Vertical sync from the settings stays on until the update thread applied the change above.
             return frame_pacing_enabled && Renderer.VerticalSync ? null : framePacing;
+        }
+
+        private void updateFramePacingActive()
+        {
+            updateFrameSyncMode();
+            framePacingActive.Value = !framePacingTears;
         }
 
         protected virtual void DrawFrame()
@@ -663,6 +679,12 @@ namespace osu.Framework.Platform
                     // The pacing sleeps until a paced frame should start, so the frame limiter must not sleep as well.
                     throttlingBeforePacing ??= DrawThread.Clock.Throttling;
                     DrawThread.Clock.Throttling = throttlingBeforePacing.Value && !paced;
+
+                    if (pacing.Enabled && pacing.IsTearing != framePacingTears)
+                    {
+                        framePacingTears = pacing.IsTearing;
+                        UpdateThread.Scheduler.Add(updateFramePacingActive);
+                    }
                 }
 
                 // Importantly, only wait on renderer frame availability if we actually rendered a frame since the last `WaitUntilNextFrameReady()`.

@@ -130,6 +130,11 @@ namespace osu.Framework.Platform.Linux.Wayland
         }
 
         /// <summary>
+        /// See <see cref="FramePacer.IsTearing"/>.
+        /// </summary>
+        public bool IsTearing => pacer.IsTearing;
+
+        /// <summary>
         /// Sleeps until the next frame should start drawing.
         /// Returns whether the frame is paced. If not, the frame limiter must limit the frame rate.
         /// </summary>
