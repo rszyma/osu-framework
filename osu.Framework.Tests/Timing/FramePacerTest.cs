@@ -958,6 +958,47 @@ namespace osu.Framework.Tests.Timing
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TestLateFramesWhichTearDoNotStartFramesEarlier(bool tears)
+        {
+            const long refresh = 10 * ms;
+            const long deadline = 1500_000;
+            var pacer = new FramePacer();
+            ulong frame = pacer.BeforeSwap();
+            pacer.AfterSwap(frame, 1 * ms);
+            pacer.FrameReady(frame, 1 * ms);
+            pacer.Presented(frame, refresh, refresh, true);
+
+            for (int i = 2; i < 1000; i++)
+            {
+                long vblank = i * refresh;
+                pacer.DeadlineReported(deadline, vblank - refresh);
+                long start = pacer.NextFrameStart(vblank - refresh + 1 * ms);
+                pacer.BeginFrame(start);
+                frame = pacer.BeforeSwap();
+
+                bool late = i > 200 && i % 20 == 0;
+                long ready = late ? pacer.NextPlan.Vblank - deadline + 300_000 : start + 2 * ms;
+                pacer.AfterSwap(frame, ready);
+                pacer.FrameReady(frame, ready);
+
+                if (!late)
+                    pacer.Presented(frame, vblank, refresh, true);
+                else if (tears)
+                    pacer.Presented(frame, vblank + 100_000, 0, false);
+                else
+                {
+                    pacer.Presented(frame, vblank + refresh, refresh, true);
+                    i++;
+                }
+            }
+
+            Assert.That(pacer.Statistics.Missed, Is.GreaterThan(20));
+            Assert.That(pacer.Lead, Is.EqualTo(deadline));
+            Assert.That(pacer.DrawMargin, tears ? Is.Zero : Is.GreaterThan(0));
+        }
+
         [Test]
         [Explicit]
         public void Trace()

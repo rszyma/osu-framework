@@ -694,7 +694,8 @@ namespace osu.Framework.Timing
 
         /// <summary>
         /// The compositor tore to show <paramref name="frame"/>, as it was late for its vblank.
-        /// Without tearing it would have been shown a refresh later, which is a miss as well.
+        /// Without tearing it would have been shown a refresh later, which is a miss as well, but one which costs little:
+        /// it does not raise the margin, and the lead only without a reported deadline to trust.
         /// </summary>
         private void onLateTear(ulong frame, long presentationTime)
         {
@@ -710,6 +711,7 @@ namespace osu.Framework.Timing
             {
                 paced.Outcome = paced.Vblank <= presentationTime + refreshInterval / 2 ? FrameOutcome.Missed : FrameOutcome.NoInformation;
                 paced.NothingShown = true;
+                paced.Torn = true;
             }
 
             tryFinish(frame, paced);
@@ -817,7 +819,7 @@ namespace osu.Framework.Timing
                 // Ready after its vblank, or later than planned: the frame's own fault.
                 Statistics.LateFrames++;
 
-                if (paced.NothingShown)
+                if (paced.NothingShown && !paced.Torn)
                     onLate(paced);
 
                 return;
@@ -836,6 +838,10 @@ namespace osu.Framework.Timing
                 Statistics.Slips++;
                 return;
             }
+
+            // Shown right away, so starting all frames earlier would cost more. Without a deadline to trust, only misses tell the lead.
+            if (paced.Torn && deadline > 0 && !deadlineTooShort)
+                return;
 
             if (paced.CompositorBehind || ((paced.NothingShown || paced.Stretched) && isSlip(paced.Vblank, spare)))
             {
@@ -1168,6 +1174,11 @@ namespace osu.Framework.Timing
             /// Whether nothing of this game was shown at the vblank the frame was drawn for.
             /// </summary>
             public bool NothingShown;
+
+            /// <summary>
+            /// Whether the compositor tore to show it late, instead of a refresh later.
+            /// </summary>
+            public bool Torn;
 
             /// <summary>
             /// Whether the vblank the frame was drawn for showed an older frame which was itself shown later than planned.
