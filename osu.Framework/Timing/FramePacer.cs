@@ -23,6 +23,7 @@ namespace osu.Framework.Timing
     /// how late the draw thread wakes up: a peak follower of the recent frames,
     /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
     /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
+    /// While it is far above the slowest frame of the last <see cref="draw_time_window"/>, as after loading, it comes down quickly.
     /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
     /// The margin is learned like the lead, aiming at one late frame per <see cref="target_late_interval"/>: each slightly late frame
     /// whose vblank showed nothing new raises it by <see cref="lead_step"/>, and in between it comes down slowly.
@@ -40,6 +41,12 @@ namespace osu.Framework.Timing
     /// the last second. The compositor or the driver missed that vblank, not the frame, and no lead helps against that.
     /// The same for a frame whose vblank showed an older frame which was itself shown later than planned: the compositor was still
     /// a refresh behind.
+    ///
+    /// A compositor which shows every frame, instead of only the newest, stays a refresh behind after a single late frame,
+    /// as each next frame waits for the one before. After <see cref="behind_frames"/> frames in a row shown later than planned,
+    /// the next frame is planned as many refreshes later, so that the queue drains. When that did not help, or not for long, the next try waits longer.
+    /// A too short lead looks the same, except that skipping a refresh does not help. So such frames only raise the lead after it did not.
+    ///
     /// A burst of misses which raised the lead by <see cref="burst_rise"/> or more, each less than <see cref="burst_window"/> after the one before,
     /// shows that the compositor's deadline jumped, as when it composites for a moment at a scene change, or right after the game came back.
     /// Such jumps usually last only seconds, but the lead would take a minute or more to come down at its normal pace,
@@ -122,6 +129,24 @@ namespace osu.Framework.Timing
         /// The time constant of the draw time coming down (by 1/2000 of itself per millisecond), slow enough not to move the age visibly.
         /// </summary>
         private const long draw_time_decay = 2_000_000_000;
+
+        private const long draw_time_window = 500_000_000;
+
+        /// <summary>
+        /// How far the draw time can stay above the slowest recent frame without coming down quickly.
+        /// </summary>
+        private const long draw_time_room = 250_000;
+
+        private const long fast_draw_time_decay = 200_000_000;
+
+        private const int behind_frames = 4;
+        private const long min_skip_pause = 250_000_000;
+        private const long max_skip_pause = 60_000_000_000;
+
+        /// <summary>
+        /// Being behind again this soon after skipping a refresh means that skipping does not help for long.
+        /// </summary>
+        private const long skip_memory = 1_000_000_000;
 
         /// <summary>
         /// The longest wait for a running update frame. Covers the rest of a usual one, but not of a hitch.
@@ -248,6 +273,20 @@ namespace osu.Framework.Timing
 
         private long drawTime = -1;
         private long drawTimeUpdated;
+        private readonly Queue<(long At, long Time)> recentDrawTimes = new Queue<(long, long)>();
+
+        /// <summary>
+        /// The planned vblanks of the frames not shown yet. Unlike <see cref="inFlight"/>, also of those whose vblank already passed.
+        /// </summary>
+        private readonly Queue<(ulong Frame, long Vblank)> plannedVblanks = new Queue<(ulong, long)>();
+
+        private int behindInRow;
+        private int refreshesBehind;
+        private int refreshesToSkip;
+        private bool caughtUp = true;
+        private bool skipFailed;
+        private long lastSkip = long.MinValue;
+        private long skipPause = min_skip_pause;
 
         /// <summary>
         /// The margin as a share of <see cref="DrawTime"/>.
@@ -389,6 +428,11 @@ namespace osu.Framework.Timing
 
             // The first vblank which a frame can still be ready for in time.
             long vblanks = divideRoundingUp(earliest - (lastVblank - currentLead), refreshInterval);
+
+            vblanks += refreshesToSkip;
+            Statistics.SkippedRefreshes += refreshesToSkip;
+            refreshesToSkip = 0;
+
             long vblank = lastVblank + vblanks * refreshInterval;
             long target = vblank - currentLead;
 
@@ -452,7 +496,13 @@ namespace osu.Framework.Timing
             paced.Swapped = now;
 
             if (planned != null)
+            {
                 lastTarget = planned.Target;
+
+                if (plannedVblanks.Count >= max_frames_in_flight)
+                    plannedVblanks.Dequeue();
+                plannedVblanks.Enqueue((frame, planned.Vblank));
+            }
 
             planned = null;
             frameStart = -1;
@@ -535,6 +585,10 @@ namespace osu.Framework.Timing
 
             inFlight.TryGetValue(frame, out var shown);
 
+            long shownVblank = takePlannedVblank(frame);
+            if (shownVblank >= 0)
+                updateBehind(presentationTime, shownVblank);
+
             if (shown != null)
             {
                 shown.PresentedAt = presentationTime;
@@ -576,7 +630,7 @@ namespace osu.Framework.Timing
                         paced.Stretched = true;
                     }
 
-                    if (number > frame && shown != null && shown.Target >= 0 && shown.Vblank < presentationTime - tolerance)
+                    if (number > frame && !skipFailed && shownVblank >= 0 && shownVblank < presentationTime - tolerance)
                         paced.CompositorBehind = true;
                 }
                 else
@@ -593,6 +647,49 @@ namespace osu.Framework.Timing
 
             if (shown != null && inFlight.ContainsKey(frame))
                 tryFinish(frame, shown);
+        }
+
+        private long takePlannedVblank(ulong frame)
+        {
+            while (plannedVblanks.TryPeek(out var next) && next.Frame <= frame)
+            {
+                plannedVblanks.Dequeue();
+                if (next.Frame == frame)
+                    return next.Vblank;
+            }
+
+            return -1;
+        }
+
+        private void updateBehind(long presentationTime, long plannedVblank)
+        {
+            int behind = (int)Math.Min((presentationTime - plannedVblank + refreshInterval / 2) / refreshInterval, max_frames_in_flight);
+
+            if (behind <= 0)
+            {
+                behindInRow = 0;
+                caughtUp = true;
+                skipFailed = false;
+                return;
+            }
+
+            refreshesBehind = behindInRow == 0 ? behind : Math.Min(refreshesBehind, behind);
+
+            if (++behindInRow < behind_frames)
+                return;
+
+            if (!caughtUp)
+                skipFailed = true;
+
+            if (lastSkip != long.MinValue && presentationTime - lastSkip <= skipPause)
+                return;
+
+            bool helped = lastSkip == long.MinValue || (caughtUp && presentationTime - lastSkip >= skip_memory);
+            skipPause = helped ? min_skip_pause : Math.Min(2 * skipPause, max_skip_pause);
+            lastSkip = presentationTime;
+            caughtUp = false;
+            behindInRow = 0;
+            refreshesToSkip = refreshesBehind;
         }
 
         /// <summary>
@@ -894,6 +991,10 @@ namespace osu.Framework.Timing
             // Frames which are not paced can queue for the GPU, so more than a refresh says nothing about paced ones.
             long longest = refreshInterval > 0 ? (wasPaced ? max_draw_refreshes : 1) * refreshInterval : long.MaxValue;
 
+            recentDrawTimes.Enqueue((now, time));
+            while (now - recentDrawTimes.Peek().At > draw_time_window)
+                recentDrawTimes.Dequeue();
+
             if (drawTime < 0)
             {
                 drawTime = Math.Min(time, longest);
@@ -905,6 +1006,11 @@ namespace osu.Framework.Timing
             {
                 long passed = Math.Min(now - drawTimeUpdated, draw_time_decay);
                 drawTime -= drawTime * passed / draw_time_decay;
+
+                long enough = recentDrawTimes.Max(d => d.Time) + draw_time_room;
+                if (drawTime > enough)
+                    drawTime -= (drawTime - enough) * Math.Min(passed, fast_draw_time_decay) / fast_draw_time_decay;
+
                 drawTimeUpdated = now;
             }
 
@@ -1114,6 +1220,11 @@ namespace osu.Framework.Timing
         /// Of <see cref="Missed"/>, those which raised the lead.
         /// </summary>
         public int CountedMisses;
+
+        /// <summary>
+        /// Refreshes left out to catch up with a compositor which was a refresh behind.
+        /// </summary>
+        public int SkippedRefreshes;
 
         /// <summary>
         /// Of <see cref="Missed"/>, those which were ready later than planned or after their vblank.

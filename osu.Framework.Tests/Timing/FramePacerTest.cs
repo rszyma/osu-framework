@@ -74,6 +74,11 @@ namespace osu.Framework.Tests.Timing
             public long LatchLead;
 
             /// <summary>
+            /// Whether the compositor shows every frame, one per vblank, instead of only the newest.
+            /// </summary>
+            public bool ShowsEveryFrame;
+
+            /// <summary>
             /// Whether the compositor reports <see cref="LatchLead"/> as its deadline with each shown frame.
             /// </summary>
             public bool ReportDeadline;
@@ -176,7 +181,7 @@ namespace osu.Framework.Tests.Timing
                         readyReports.Add((ready, frame));
 
                     long vblank = (ready + LatchLead + refresh - 1) / refresh * refresh;
-                    while (taken.Contains(vblank))
+                    while (taken.Contains(vblank) || (ShowsEveryFrame && pending.Count > 0 && pending.Keys[^1] >= vblank))
                         vblank += refresh;
 
                     if (pending.TryGetValue(vblank, out ulong replaced))
@@ -264,6 +269,7 @@ namespace osu.Framework.Tests.Timing
                 Total.LateFrames += s.LateFrames;
                 Total.Slips += s.Slips;
                 Total.Repeats += s.Repeats;
+                Total.SkippedRefreshes += s.SkippedRefreshes;
                 Total.Discarded += s.Discarded;
             }
         }
@@ -540,6 +546,28 @@ namespace osu.Framework.Tests.Timing
             Assert.That(sim.Pacer.CompositorDeadline, Is.EqualTo(1200_000));
             sim.Run(30 * second);
             Assert.That(sim.Pacer.Lead, Is.LessThan(2000_000));
+        }
+
+        [TestCase(60)]
+        [TestCase(180)]
+        public void TestCatchesUpWithACompositorWhichShowsEveryFrame(double hz)
+        {
+            var simulation = new Simulation(hz, 700_000, 1_500_000, 200_000) { ShowsEveryFrame = true };
+            simulation.Run(10 * second);
+
+            for (int i = 0; i < 10; i++)
+            {
+                // A single frame far too late.
+                simulation.ExtraGpuTime = (long)(second / hz);
+                simulation.Run((long)(second / hz) / 2);
+                simulation.ExtraGpuTime = 0;
+                simulation.Run(5 * second);
+
+                Assert.That(simulation.Pacer.Lead, Is.LessThan(3 * ms));
+                Assert.That(simulation.LastAge, Is.LessThan(6 * ms * 60 / hz + 3 * ms));
+            }
+
+            Assert.That(simulation.Total.SkippedRefreshes, Is.InRange(1, 40));
         }
 
         [Test]
