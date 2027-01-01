@@ -513,7 +513,7 @@ namespace osu.Framework.Tests.Timing
             // Without the deadline, the lead learns it from misses, from 1 ms.
             Assert.That(reported.Pacer.CompositorDeadline, Is.EqualTo(1600_000));
             Assert.That(reported.Pacer.Lead, Is.GreaterThanOrEqualTo(1600_000), "lead");
-            Assert.That(reported.Total.Missed, Is.LessThanOrEqualTo(5), "missed frames");
+            Assert.That(reported.Total.Missed, Is.LessThanOrEqualTo(7), "missed frames");
             Assert.That(learned.Total.Missed, Is.GreaterThan(3 * reported.Total.Missed), "missed frames without the deadline");
 
             // Above the deadline, the lead still learns how late the frames are ready, at the usual rate of misses.
@@ -568,6 +568,41 @@ namespace osu.Framework.Tests.Timing
             }
 
             Assert.That(simulation.Total.SkippedRefreshes, Is.InRange(1, 40));
+        }
+
+        [Test]
+        public void TestOnlySlowFramesInARowStartFramesEarlier()
+        {
+            const long refresh = 5_555_556;
+            var pacer = new FramePacer(readyTimesReported: true);
+            long vblank = 100 * ms;
+            ulong shown = 0;
+
+            for (int i = 0; i < 400; i++)
+                draw(ms);
+
+            long usual = pacer.DrawTime;
+
+            draw(1600_000);
+            Assert.That(pacer.DrawTime, Is.LessThanOrEqualTo(usual), "after one slow frame");
+
+            draw(ms);
+            Assert.That(pacer.DrawTime, Is.LessThanOrEqualTo(usual), "after the next usual frame");
+
+            draw(1600_000);
+            draw(1400_000);
+            Assert.That(pacer.DrawTime, Is.EqualTo(1400_000).Within(20_000), "after two slow frames");
+
+            void draw(long time)
+            {
+                pacer.Presented(shown, vblank, refresh, true);
+                long start = pacer.NextFrameStart(vblank + ms / 10);
+                pacer.BeginFrame(start);
+                shown = pacer.BeforeSwap();
+                pacer.AfterSwap(shown, start + ms / 2);
+                pacer.FrameReady(shown, start + time);
+                vblank += refresh;
+            }
         }
 
         [Test]

@@ -21,8 +21,9 @@ namespace osu.Framework.Timing
     ///
     /// A frame is planned to take <see cref="DrawTime"/>, from when it was planned to start until the GPU finished it, so that it also covers
     /// how late the draw thread wakes up: a peak follower of the recent frames,
-    /// which rises with slower frames (by at most <see cref="max_draw_time_rise"/> per frame, so that a single hitch does not move all
-    /// following frames) and comes down slowly, so that the age of the shown frames does not jump.
+    /// which rises with two slower frames in a row, to the faster of them (by at most <see cref="max_draw_time_rise"/> per frame),
+    /// and comes down slowly, so that the age of the shown frames does not jump. A single slow frame does not move it, as the next ones
+    /// are mostly as fast as before: starting them earlier would only make them older.
     /// While it is far above the slowest frame of the last <see cref="draw_time_window"/>, as after loading, it comes down quickly.
     /// It only follows a slower frame after that frame was late, so frames start <see cref="DrawMargin"/> earlier than it asks for.
     /// The margin is learned like the lead, aiming at one late frame per <see cref="target_late_interval"/>: each slightly late frame
@@ -69,7 +70,8 @@ namespace osu.Framework.Timing
     /// The lead then learns from such misses too, until it came back down to the deadline without them.
     ///
     /// A frame can wait shortly for a running update frame, until <see cref="UpdateWaitEnd"/>, as with that one missed, its input would be shown
-    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones.
+    /// a whole refresh later. The wait only uses time which the frame has left when it draws as fast as 3 of 4 recent ones,
+    /// and <see cref="update_wait_room"/>.
     /// It is not part of the draw time, and no miss which it can have caused changes the lead or the margin,
     /// as otherwise all frames would start earlier for the few which wait.
     ///
@@ -126,9 +128,10 @@ namespace osu.Framework.Timing
         private const int max_draw_refreshes = 2;
 
         /// <summary>
-        /// The time constant of the draw time coming down (by 1/2000 of itself per millisecond), slow enough not to move the age visibly.
+        /// The time constant of the draw time coming down (by 1/10000 of itself per millisecond), slow enough that the age stays about the same
+        /// between slower frames, which can come several times per second.
         /// </summary>
-        private const long draw_time_decay = 2_000_000_000;
+        private const long draw_time_decay = 10_000_000_000;
 
         private const long draw_time_window = 500_000_000;
 
@@ -152,6 +155,12 @@ namespace osu.Framework.Timing
         /// The longest wait for a running update frame. Covers the rest of a usual one, but not of a hitch.
         /// </summary>
         private const long max_update_wait = 300_000;
+
+        /// <summary>
+        /// How much later than planned a frame can be ready because of that wait. Being slightly late rarely misses the vblank,
+        /// while without the update frame, its input is always shown a refresh later.
+        /// </summary>
+        private const long update_wait_room = 60_000;
 
         /// <summary>
         /// Frames which are ready later than planned by more than this are late; their misses do not raise the lead.
@@ -273,6 +282,7 @@ namespace osu.Framework.Timing
 
         private long drawTime = -1;
         private long drawTimeUpdated;
+        private long previousDrawTime = long.MaxValue;
         private readonly Queue<(long At, long Time)> recentDrawTimes = new Queue<(long, long)>();
 
         /// <summary>
@@ -468,7 +478,7 @@ namespace osu.Framework.Timing
         /// at <paramref name="now"/>. This is <paramref name="now"/> when it must not wait.
         /// </summary>
         public long UpdateWaitEnd(long now) =>
-            planned != null && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime, now, now + max_update_wait) : now;
+            planned != null && usualDrawTime > 0 ? Math.Clamp(planned.Target - usualDrawTime + update_wait_room, now, now + max_update_wait) : now;
 
         /// <summary>
         /// The frame started drawing at <paramref name="now"/>, after it waited <paramref name="updateWait"/> for an update frame.
@@ -996,6 +1006,8 @@ namespace osu.Framework.Timing
         {
             // Frames which are not paced can queue for the GPU, so more than a refresh says nothing about paced ones.
             long longest = refreshInterval > 0 ? (wasPaced ? max_draw_refreshes : 1) * refreshInterval : long.MaxValue;
+
+            (time, previousDrawTime) = (Math.Min(time, previousDrawTime), time);
 
             recentDrawTimes.Enqueue((now, time));
             while (now - recentDrawTimes.Peek().At > draw_time_window)
